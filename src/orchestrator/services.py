@@ -136,14 +136,18 @@ def install_service(
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for installing the hao router background service."""
     parser = argparse.ArgumentParser(description="Install the hao loopback Model Router service.")
-    parser.add_argument("--settings", type=Path, default=REPO_ROOT / "settings.yaml")
+    parser.add_argument("--settings", type=Path, default=None)
     parser.add_argument("--env-file", type=Path, default=REPO_ROOT / ".env")
     parser.add_argument("--dry-run", action="store_true", help="Print rendered unit and exit.")
     args = parser.parse_args(argv)
 
-    settings_path = args.settings
-    if args.dry_run and not settings_path.is_file():
-        settings_path = REPO_ROOT / "settings.example.yaml"
+    if args.settings is None:
+        default_settings = REPO_ROOT / "settings.yaml"
+        settings_path = (
+            default_settings if default_settings.is_file() else REPO_ROOT / "settings.example.yaml"
+        )
+    else:
+        settings_path = args.settings
 
     output = install_service(
         settings_path=settings_path,

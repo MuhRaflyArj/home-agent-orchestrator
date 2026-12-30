@@ -93,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Smoke-check the loopback Model Router.")
     parser.add_argument("--router-url", default="http://127.0.0.1:4000")
     parser.add_argument("--env-file", type=Path, default=REPO_ROOT / ".env")
-    parser.add_argument("--settings", type=Path, default=REPO_ROOT / "settings.yaml")
+    parser.add_argument("--settings", type=Path, default=None)
     parser.add_argument(
         "--live-local",
         action="store_true",
@@ -101,9 +101,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    settings_path = args.settings
-    if not settings_path.is_file():
-        settings_path = REPO_ROOT / "settings.example.yaml"
+    if args.settings is None:
+        default_settings = REPO_ROOT / "settings.yaml"
+        settings_path = (
+            default_settings if default_settings.is_file() else REPO_ROOT / "settings.example.yaml"
+        )
+    else:
+        settings_path = args.settings
 
     try:
         lines = check_router(

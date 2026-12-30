@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from conftest import REPO_ROOT
-from orchestrator.checks_providers import check_router
+from orchestrator.checks_providers import check_router, main
 
 
 class TestProviderChecks:
@@ -43,3 +43,26 @@ class TestProviderChecks:
             )
         assert len(lines) == 3
         assert all(line.startswith("PASS:") for line in lines)
+
+    def test_missing_settings(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        """Returns non-zero exit code when explicit --settings path does not exist."""
+        missing = tmp_path / "missing.yaml"
+        code = main(["--settings", str(missing)])
+        assert code == 1
+        assert "Config file not found" in capsys.readouterr().out
+
+    def test_default_settings(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Falls back to settings.example.yaml when --settings is omitted."""
+        seen: list[Path] = []
+
+        def fake_check(
+            _url: str, _env: Path, settings_path: Path, *, live_local: bool = False
+        ) -> list[str]:
+            seen.append(settings_path)
+            return ["PASS: ok"]
+
+        monkeypatch.setattr("orchestrator.checks_providers.REPO_ROOT", tmp_path)
+        monkeypatch.setattr("orchestrator.checks_providers.check_router", fake_check)
+        code = main(["--env-file", str(tmp_path / ".env")])
+        assert code == 0
+        assert seen == [tmp_path / "settings.example.yaml"]
