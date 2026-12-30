@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 import yaml
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 from orchestrator.config.models import SettingsConfig
 
@@ -32,15 +32,16 @@ def validate_settings(
 ) -> tuple[SettingsConfig, list[str]]:
     """Load ``settings.yaml`` and check required secret environment variables."""
     settings = load_settings(settings_path)
+    env_values: dict[str, str | None] = {}
     if env_file is not None and env_file.is_file():
-        load_dotenv(env_file, override=False)
+        env_values = dotenv_values(env_file)
 
     required_vars: list[str] = ["ROUTER_API_KEY"]
     for endpoint in settings.endpoints.values():
         if endpoint.api_key_env and endpoint.api_key_env not in required_vars:
             required_vars.append(endpoint.api_key_env)
 
-    missing = [var for var in required_vars if not os.environ.get(var)]
+    missing = [var for var in required_vars if not (os.environ.get(var) or env_values.get(var))]
     if missing and not allow_missing_secrets:
         raise RuntimeError(f"Missing required secret environment variable: {missing[0]}")
 

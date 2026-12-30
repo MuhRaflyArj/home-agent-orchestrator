@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -129,3 +130,29 @@ class TestSettingsConfig:
                 env_file=env_file,
                 allow_missing_secrets=False,
             )
+
+    def test_does_not_mutate_environ(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Reads .env values without mutating process-global os.environ."""
+        for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "ROUTER_API_KEY=router-val\n"
+            "PRIMARY_API_KEY=primary-val\n"
+            "OPENROUTER_API_KEY=openrouter-val\n",
+            encoding="utf-8",
+        )
+        before = dict(os.environ)
+
+        _, missing = validate_settings(
+            REPO_ROOT / "settings.example.yaml",
+            env_file=env_file,
+            allow_missing_secrets=False,
+        )
+
+        assert missing == []
+        assert dict(os.environ) == before
