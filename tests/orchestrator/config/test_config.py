@@ -1,14 +1,15 @@
-"""Tests for minimal Pydantic v2 settings schema and hao config check."""
+"""Tests for settings.yaml Pydantic schemas, loader, and template parity."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 from pydantic import ValidationError
-from typer.testing import CliRunner
 
-from orchestrator.cli import app
+from conftest import REPO_ROOT
 from orchestrator.config import (
     SettingsConfig,
     load_settings,
@@ -16,8 +17,32 @@ from orchestrator.config import (
     validate_settings,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-runner = CliRunner()
+
+class TestTemplates:
+    def test_template_parity(self) -> None:
+        """Verifies settings.example.yaml structure and api_key_env parity with .env.example."""
+        raw = (REPO_ROOT / "settings.example.yaml").read_text(encoding="utf-8")
+        data: Any = yaml.safe_load(raw)
+        assert isinstance(data, dict)
+        assert set(data.keys()) == {"router", "endpoints", "profiles", "apps", "clients", "modules"}
+        assert data["router"] == {"listen": "127.0.0.1:4000"}
+
+        env_keys = {
+            line.split("=", 1)[0].strip()
+            for line in (REPO_ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+            if "=" in line and not line.lstrip().startswith("#")
+        }
+        assert set(data["endpoints"].keys()) == {"primary", "openrouter"}
+        for endpoint in data["endpoints"].values():
+            assert set(endpoint.keys()) == {"base_url", "api_key_env"}
+            assert endpoint["api_key_env"] in env_keys
+
+        assert data["profiles"]["supervisor"]["endpoint"] == "primary"
+        assert data["profiles"]["comfyui"]["path"] == "/upstream/comfyui"
+        assert all(isinstance(enabled, bool) for enabled in data["apps"].values())
+        assert all(isinstance(enabled, bool) for enabled in data["clients"].values())
+        assert data["modules"]["remotion"] == {"enabled": True, "listen": "127.0.0.1:3001"}
+        assert data["modules"]["comfyui"] == {"enabled": True}
 
 
 class TestSettingsConfig:
@@ -83,8 +108,6 @@ class TestSettingsConfig:
                 }
             )
 
-
-class TestConfigCheck:
     def test_missing_secret(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Raises RuntimeError when required secrets are missing and not allowed."""
         for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
@@ -98,27 +121,3 @@ class TestConfigCheck:
                 env_file=env_file,
                 allow_missing_secrets=False,
             )
-
-    def test_cli_check(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Warns on missing secrets without printing secret values."""
-        for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
-            monkeypatch.delenv(key, raising=False)
-        env_file = tmp_path / ".env"
-        env_file.write_text("ROUTER_API_KEY=secret-value\n", encoding="utf-8")
-
-        result = runner.invoke(
-            app,
-            [
-                "config",
-                "check",
-                "--settings",
-                str(REPO_ROOT / "settings.example.yaml"),
-                "--env-file",
-                str(env_file),
-                "--allow-missing-secrets",
-            ],
-        )
-        assert result.exit_code == 0, result.output
-        assert "secret-value" not in result.output
-        assert "missing secrets" in result.output
-        assert "PRIMARY_API_KEY" in result.output

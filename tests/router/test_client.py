@@ -1,4 +1,4 @@
-"""Tests for the minimal OpenAI-compatible passthrough client."""
+"""Tests for the minimal passthrough router client."""
 
 from __future__ import annotations
 
