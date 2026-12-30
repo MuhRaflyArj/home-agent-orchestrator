@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import REPO_ROOT
+from orchestrator import cli
 from orchestrator.cli import app
 
 
@@ -74,3 +75,50 @@ class TestRouterCli:
         )
         assert result.exit_code == 1
         assert "ROUTER_API_KEY" in result.output
+
+    def test_uses_settings_port_and_cli_override(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Uses router.listen from settings.yaml and allows CLI --port to override it."""
+        settings_file = tmp_path / "settings.yaml"
+        settings_file.write_text(
+            (REPO_ROOT / "settings.example.yaml")
+            .read_text(encoding="utf-8")
+            .replace("127.0.0.1:4000", "127.0.0.1:4123", 1),
+            encoding="utf-8",
+        )
+        env_file = tmp_path / ".env"
+        env_file.write_text("", encoding="utf-8")
+        monkeypatch.setenv("ROUTER_API_KEY", "test-key")
+
+        calls: list[tuple[str, int]] = []
+
+        def fake_run(_app: object, *, host: str, port: int) -> None:
+            calls.append((host, port))
+
+        monkeypatch.setattr(cli.uvicorn, "run", fake_run)
+
+        result = cli_runner.invoke(
+            app,
+            ["router", "--settings", str(settings_file), "--env-file", str(env_file)],
+        )
+        assert result.exit_code == 0, result.output
+        assert calls == [("127.0.0.1", 4123)]
+
+        override = cli_runner.invoke(
+            app,
+            [
+                "router",
+                "--settings",
+                str(settings_file),
+                "--env-file",
+                str(env_file),
+                "--port",
+                "4567",
+            ],
+        )
+        assert override.exit_code == 0, override.output
+        assert calls == [("127.0.0.1", 4123), ("127.0.0.1", 4567)]

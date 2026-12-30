@@ -70,20 +70,23 @@ def config_check(
 @app.command("router")
 def run_router(
     host: Annotated[
-        str,
+        str | None,
         typer.Option("--host", help="Loopback bind host (must be 127.0.0.1)."),
-    ] = "127.0.0.1",
+    ] = None,
     port: Annotated[
-        int,
+        int | None,
         typer.Option("--port", help="Loopback bind port."),
-    ] = 4000,
+    ] = None,
     settings: SettingsOption = Path("settings.yaml"),
     env_file: EnvFileOption = Path(".env"),
 ) -> None:
     """Run the loopback Model Router on 127.0.0.1."""
     try:
-        listen_host, listen_port = parse_loopback_listen(f"{host}:{port}")
         settings_cfg = load_settings(settings)
+        default_host, default_port = parse_loopback_listen(settings_cfg.router.listen)
+        listen_host, listen_port = parse_loopback_listen(
+            f"{host or default_host}:{port if port is not None else default_port}"
+        )
     except (FileNotFoundError, ValueError) as exc:
         typer.echo(f"[hao] ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from exc
