@@ -6,7 +6,7 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
 
 ## Planned Stack
 
-- **Core Orchestrator (Host Python / `uv`):** `hao` CLI, persistent SQLite WAL DAG queue (`tasks/*/task.yaml` + `queue.yaml`), isolated git worktrees, checks (shell, Playwright, `ffprobe`), unified MCP server, and thin loopback Model Router (`127.0.0.1:4000`).
+- **Core Orchestrator (Host Python / `uv`):** `hao` CLI, persistent SQLite WAL DAG queue (`tasks/*/task.yaml` + `queue.yaml`), checks (shell, Playwright, `ffprobe`), unified MCP server, and thin loopback Model Router (`127.0.0.1:4000`).
 - **Host Agent CLIs & Knowledge:** **Hermes Agent**, **OpenCode**, and **Obsidian** (Copilot, Smart Connections, Local REST API / MCP, Firecrawl clipping).
 - **Self-Hosted Docker Apps (`apps/`, profiled via `docker compose --profile <app>`):**
   - **Open WebUI** — primary web chat & multimodal interface
@@ -55,6 +55,15 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
 5. Run the loopback smoke check (never calls paid cloud APIs):
    ```bash
    ./scripts/checks/providers.sh
+   ```
+6. Manage the persistent SQLite WAL task queue:
+   ```bash
+   uv run hao enqueue tasks/demo/task.yaml
+   uv run hao run tasks/demo/task.yaml
+   uv run hao status
+   uv run hao report <job-id>
+   uv run hao logs <job-id>
+   uv run hao approve <job-id>
    ```
 
 ## Verification Gate

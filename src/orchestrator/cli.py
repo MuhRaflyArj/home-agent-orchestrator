@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 from typing import Annotated
@@ -11,6 +12,8 @@ import uvicorn
 from dotenv import load_dotenv
 
 from orchestrator.config import load_settings, parse_loopback_listen, validate_settings
+from orchestrator.queue import JobStatus, JobStore, load_task_spec
+from orchestrator.runner import execute_job
 from router.app import create_app
 
 app = typer.Typer(
@@ -33,6 +36,23 @@ EnvFileOption = Annotated[
     Path,
     typer.Option("--env-file", help="Path to .env file."),
 ]
+DbOption = Annotated[
+    Path,
+    typer.Option("--db", help="Path to SQLite job queue database."),
+]
+JobsDirOption = Annotated[
+    Path,
+    typer.Option("--jobs-dir", help="Directory for per-job logs, reports, and outputs."),
+]
+
+
+def _load_env(env_file: Path) -> None:
+    if env_file.is_file():
+        load_dotenv(env_file, override=False)
+
+
+def _open_store(db: Path, jobs_dir: Path) -> JobStore:
+    return JobStore(db, jobs_dir)
 
 
 @config_app.command("check")
@@ -91,8 +111,7 @@ def run_router(
         typer.echo(f"[hao] ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
-    if env_file.is_file():
-        load_dotenv(env_file, override=False)
+    _load_env(env_file)
     if not os.environ.get("ROUTER_API_KEY"):
         typer.echo(
             "[hao] ERROR: Missing required secret environment variable: ROUTER_API_KEY",
@@ -101,6 +120,153 @@ def run_router(
         raise typer.Exit(code=1)
 
     uvicorn.run(create_app(settings_cfg), host=listen_host, port=listen_port)
+
+
+@app.command("enqueue")
+def enqueue_task(
+    task_file: Annotated[Path, typer.Argument(help="Path to task.yaml.")],
+    job_id: Annotated[
+        str | None, typer.Option("--job-id", help="Optional explicit job ID.")
+    ] = None,
+    db: DbOption = Path("jobs/hao.db"),
+    jobs_dir: JobsDirOption = Path("jobs"),
+) -> None:
+    """Enqueue a task.yaml into the SQLite WAL DAG queue."""
+    try:
+        task = load_task_spec(task_file)
+        store = _open_store(db, jobs_dir)
+        job = store.enqueue(task, job_id=job_id)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"[hao] ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(f"[hao] Enqueued {job.job_id} ({job.status})")
+
+
+@app.command("run")
+def run_task(
+    task_file: Annotated[Path, typer.Argument(help="Path to task.yaml.")],
+    settings: SettingsOption = Path("settings.yaml"),
+    env_file: EnvFileOption = Path(".env"),
+    db: DbOption = Path("jobs/hao.db"),
+    jobs_dir: JobsDirOption = Path("jobs"),
+) -> None:
+    """Enqueue and immediately execute a single task.yaml."""
+    try:
+        settings_cfg = load_settings(settings)
+        task = load_task_spec(task_file)
+        task_root = task_file.parent.resolve()
+        prompt_path = (task_root / task.prompt_file).resolve()
+        if not prompt_path.is_relative_to(task_root):
+            raise ValueError(f"prompt_file escapes task directory: {task.prompt_file!r}")
+        prompt = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else task.title
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"[hao] ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    _load_env(env_file)
+    router_key = os.environ.get("ROUTER_API_KEY", "").strip()
+    if not router_key:
+        typer.echo(
+            "[hao] ERROR: Missing required secret environment variable: ROUTER_API_KEY",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    store = _open_store(db, jobs_dir)
+    job = store.enqueue(task)
+    result = asyncio.run(
+        execute_job(
+            store,
+            task,
+            job.job_id,
+            prompt=prompt,
+            settings=settings_cfg,
+            router_key=router_key,
+        )
+    )
+    typer.echo(f"[hao] {result.job_id}: {result.status}")
+    if result.status == "failed":
+        raise typer.Exit(code=1)
+
+
+@app.command("status")
+def status_cmd(
+    job_id: Annotated[str | None, typer.Argument(help="Optional job ID.")] = None,
+    db: DbOption = Path("jobs/hao.db"),
+    jobs_dir: JobsDirOption = Path("jobs"),
+) -> None:
+    """Show status for one job or list all queued/executed jobs."""
+    store = _open_store(db, jobs_dir)
+    try:
+        jobs = [store.get(job_id)] if job_id else store.list_jobs()
+    except KeyError as exc:
+        typer.echo(f"[hao] ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if not jobs:
+        typer.echo("[hao] No jobs found.")
+        return
+    for job in jobs:
+        typer.echo(f"{job.job_id}\t{job.status}\t{job.worker}\t{job.profile}\t{job.title}")
+
+
+@app.command("report")
+def report_cmd(
+    job_id: Annotated[str, typer.Argument(help="Job ID.")],
+    db: DbOption = Path("jobs/hao.db"),
+    jobs_dir: JobsDirOption = Path("jobs"),
+) -> None:
+    """Print the Markdown report for a job."""
+    store = _open_store(db, jobs_dir)
+    path = store.job_dir(job_id) / "report.md"
+    if not path.is_file():
+        typer.echo(f"[hao] ERROR: Report not found for job {job_id!r}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(path.read_text(encoding="utf-8"))
+
+
+@app.command("logs")
+def logs_cmd(
+    job_id: Annotated[str, typer.Argument(help="Job ID.")],
+    db: DbOption = Path("jobs/hao.db"),
+    jobs_dir: JobsDirOption = Path("jobs"),
+) -> None:
+    """Print worker logs for a job."""
+    store = _open_store(db, jobs_dir)
+    path = store.job_dir(job_id) / "logs" / "worker.log"
+    if not path.is_file():
+        typer.echo(f"[hao] ERROR: Logs not found for job {job_id!r}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(path.read_text(encoding="utf-8"))
+
+
+@app.command("approve")
+def approve_cmd(
+    job_id: Annotated[str, typer.Argument(help="Job ID waiting for review.")],
+    reject: Annotated[bool, typer.Option("--reject", help="Mark the job as failed.")] = False,
+    reason: Annotated[str, typer.Option("--reason", help="Optional note.")] = "",
+    db: DbOption = Path("jobs/hao.db"),
+    jobs_dir: JobsDirOption = Path("jobs"),
+) -> None:
+    """Approve or reject a job in waiting_review state."""
+    store = _open_store(db, jobs_dir)
+    try:
+        current = store.get(job_id)
+    except KeyError as exc:
+        typer.echo(f"[hao] ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if current.status != "waiting_review":
+        typer.echo(
+            f"[hao] ERROR: Job {job_id!r} is in state {current.status!r}, not waiting_review",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    target: JobStatus = "failed" if reject else "completed"
+    updated = store.update_status(job_id, target, error=reason or None if reject else None)
+    typer.echo(f"[hao] {updated.job_id}: {updated.status}")
 
 
 def main() -> None:
