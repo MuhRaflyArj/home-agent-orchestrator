@@ -42,6 +42,10 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    uv run hao config check --settings settings.example.yaml --allow-missing-secrets
    uv run hao config check
    ```
+4. Run the loopback Model Router (127.0.0.1:4000):
+   ```bash
+   uv run hao router --host 127.0.0.1 --port 4000
+   ```
 
 ## Verification Gate
 
