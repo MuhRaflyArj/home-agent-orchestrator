@@ -1,0 +1,143 @@
+# Unified configuration template (secret-free).
+# Copy to settings.yaml and keep all API keys strictly in .env (0600).
+
+router:
+  enabled: true
+  listen: "127.0.0.1:4000"
+
+# Provider-agnostic OpenAI-compatible endpoints (base_url + api_key_env only).
+# Gemini uses Google's OpenAI-compatible endpoint; Claude works via OpenRouter.
+endpoints:
+  primary:
+    base_url: "http://127.0.0.1:8080/v1"
+    api_key_env: "PRIMARY_API_KEY"
+
+  openrouter:
+    base_url: "https://openrouter.ai/api/v1"
+    api_key_env: "OPENROUTER_API_KEY"
+    budget_usd_per_task: 0.50
+
+  openai:
+    base_url: "https://api.openai.com/v1"
+    api_key_env: "OPENAI_API_KEY"
+    budget_usd_per_task: 1.00
+
+  gemini:
+    base_url: "https://generativelanguage.googleapis.com/v1beta/openai"
+    api_key_env: "GEMINI_API_KEY"
+    budget_usd_per_task: 0.50
+
+# Optional USD pricing per 1M tokens used by the per-task budget circuit breaker
+# when the upstream response does not include an explicit cost field.
+pricing:
+  "openrouter/anthropic/claude-sonnet-4":
+    input_per_1m_usd: 3.00
+    output_per_1m_usd: 15.00
+
+  "openai/gpt-4o":
+    input_per_1m_usd: 2.50
+    output_per_1m_usd: 10.00
+
+  "openai/gpt-4o-mini":
+    input_per_1m_usd: 0.15
+    output_per_1m_usd: 0.60
+
+  "gemini/gemini-2.5-flash":
+    input_per_1m_usd: 0.15
+    output_per_1m_usd: 0.60
+
+# Logical aliases exposed by the loopback router (127.0.0.1:4000).
+# Defaults mirror home-inference-rig/settings.example.yaml.
+profiles:
+  chat-default:
+    endpoint: primary
+    model: "muse-glimmer-30b"
+
+  code-worker:
+    endpoint: primary
+    model: "qwen4-35b"
+
+  supervisor:
+    endpoint: primary
+    model: "muse-glimmer-30b"
+
+  decision-gate:
+    endpoint: primary
+    model: "onejev-9b"
+
+  embeddings:
+    endpoint: primary
+    model: "qwen3-vl-embedding-2b"
+
+  rerank:
+    endpoint: primary
+    model: "qwen3-reranker-4b"
+
+  tts:
+    endpoint: primary
+    model: "qwen3-tts"
+
+  stt:
+    endpoint: primary
+    model: "faster-whisper-large-v3-turbo"
+
+  image:
+    endpoint: primary
+    model: "flux"
+
+  comfyui:
+    endpoint: primary
+    endpoint_path: "/upstream/comfyui"
+
+apps:
+  open_webui:
+    enabled: true
+
+  searxng:
+    enabled: true
+
+  dify:
+    enabled: true
+
+  khoj:
+    enabled: true
+
+  paperclip:
+    enabled: true
+
+  penpot:
+    enabled: true
+    mcp: true
+
+  firecrawl:
+    enabled: true
+    mcp: true
+
+  qdrant:
+    enabled: false
+
+  ntfy:
+    enabled: false
+
+  observability:
+    enabled: false
+
+clients:
+  hermes:
+    enabled: true
+
+  opencode:
+    enabled: true
+
+  obsidian:
+    enabled: true
+
+modules:
+  remotion:
+    enabled: true
+    worker_listen: "127.0.0.1:3001"
+    hw_accel: true
+    job_retention_days: 7
+
+  comfyui:
+    enabled: true

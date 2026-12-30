@@ -1,7 +1,6 @@
 .env
 *.env.local
-providers.yaml
-apps.yaml
+settings.yaml
 AGENTS.md
 agents/
 jobs/

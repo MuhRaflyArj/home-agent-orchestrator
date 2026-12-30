@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Sync dependencies
+        run: uv sync --locked
+
+      - name: Run ruff lint
+        run: uv run ruff check .
+
+      - name: Run ruff format check
+        run: uv run ruff format --check .
+
+      - name: Run mypy
+        run: uv run mypy
+
+      - name: Run pytest
+        run: uv run pytest
+
+      - name: Validate settings.example.yaml
+        run: |
+          uv run python -c "import pathlib, yaml; yaml.safe_load(pathlib.Path('settings.example.yaml').read_text(encoding='utf-8'))"
+
+      - name: Check shell scripts
+        run: |
+          shopt -s nullglob
+          entry=(scripts/install/*.sh scripts/checks/*.sh)
+          for f in "${entry[@]}"; do
+            test -x "$f" || { echo "Missing +x on $f"; exit 1; }
+          done
+          all_sh=(scripts/*/*.sh)
+          for f in "${all_sh[@]}"; do
+            bash -n "$f"
+          done
+          if [ "${#all_sh[@]}" -gt 0 ]; then
+            shellcheck -x -P SCRIPTDIR "${all_sh[@]}"
+          fi
+
+      - name: Guard against tracked secrets or private files
+        run: |
+          bad="$(git ls-files .env settings.yaml AGENTS.md agents/)"
+          if [ -n "$bad" ]; then
+            echo "Forbidden tracked files found:"
+            echo "$bad"
+            exit 1
+          fi
