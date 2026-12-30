@@ -79,7 +79,10 @@ def create_app(
         *,
         allow_stream: bool = False,
     ) -> Response:
-        payload = await request.json()
+        try:
+            payload = await request.json()
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON request body") from exc
         if not isinstance(payload, dict):
             raise HTTPException(status_code=400, detail="Request body must be a JSON object")
         profile_name = str(payload.get("model") or default_profile)
