@@ -8,7 +8,31 @@ import httpx
 import pytest
 
 from orchestrator.config.models import EndpointConfig
-from router.client import RouterClient
+from router.client import RouterClient, filter_forward_headers
+
+
+class TestFilterForwardHeaders:
+    def test_strips_cookie(self) -> None:
+        """Drops Cookie headers regardless of casing."""
+        result = filter_forward_headers({"Cookie": "sid=abc", "cookie": "s=1", "X-Ok": "1"})
+        assert result == {"X-Ok": "1"}
+
+    def test_connection_headers(self) -> None:
+        """Drops headers named in the Connection header case-insensitively."""
+        result = filter_forward_headers(
+            {
+                "CoNnEcTiOn": "keep-alive, X-Custom-Hop , x-another",
+                "x-custom-hop": "drop",
+                "X-Another": "drop",
+                "X-Keep": "ok",
+            }
+        )
+        assert result == {"X-Keep": "ok"}
+
+    def test_empty_connection(self) -> None:
+        """Handles empty or whitespace-only Connection values safely."""
+        result = filter_forward_headers({"Connection": " , ", "Accept": "application/json"})
+        assert result == {"Accept": "application/json"}
 
 
 class TestRouterClient:
@@ -103,7 +127,14 @@ class TestRouterClient:
                 "GET",
                 "/upstream/comfyui/system_stats",
                 "verbose=1",
-                {"Authorization": "Bearer caller-key", "Host": "127.0.0.1:4000", "X-Test": "yes"},
+                {
+                    "Authorization": "Bearer caller-key",
+                    "Connection": "X-Hop-Secret",
+                    "Cookie": "session=caller",
+                    "Host": "127.0.0.1:4000",
+                    "X-Hop-Secret": "leak",
+                    "X-Test": "yes",
+                },
                 b"",
             )
 
@@ -113,6 +144,8 @@ class TestRouterClient:
         assert isinstance(headers, httpx.Headers)
         assert headers["authorization"] == "Bearer upstream-key"
         assert headers["x-test"] == "yes"
+        assert "cookie" not in headers
+        assert "x-hop-secret" not in headers
 
     async def test_transport_error(self) -> None:
         """Lets httpx.HTTPError propagate when the endpoint cannot be reached."""
