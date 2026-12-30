@@ -11,4 +11,8 @@ export PATH="$HOME/.local/bin:$PATH"
 require_cmd uv
 
 cd "$REPO_ROOT"
-exec uv run --locked python -m orchestrator.checks_providers "$@"
+if [[ $# -gt 0 ]]; then
+  exec uv run --locked python -m orchestrator.checks_providers "$@"
+else
+  exec uv run --locked python -m orchestrator.checks_providers
+fi
