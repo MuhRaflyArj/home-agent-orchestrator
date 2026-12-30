@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import posixpath
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -176,14 +177,24 @@ def create_app(
         dependencies=[Depends(require_auth)],
     )
     async def comfyui_passthrough(path: str, request: Request) -> Response:
+        segments = path.replace("\\", "/").split("/")
+        if (
+            ".." in segments
+            or any(ch in path for ch in ("\\", "?", "#"))
+            or any(ord(ch) < 32 for ch in path)
+        ):
+            raise HTTPException(status_code=400, detail="Invalid ComfyUI path")
         profile, upstream = resolve("comfyui")
         prefix = (profile.path or "/upstream/comfyui").rstrip("/")
         target_path = f"{prefix}/{path.lstrip('/')}" if path else prefix
+        normalized = posixpath.normpath(target_path)
+        if normalized != prefix and not normalized.startswith(f"{prefix}/"):
+            raise HTTPException(status_code=400, detail="Invalid ComfyUI path")
         body = await request.body()
         try:
             resp = await upstream.passthrough(
                 request.method,
-                target_path,
+                normalized,
                 request.url.query,
                 request.headers,
                 body,
