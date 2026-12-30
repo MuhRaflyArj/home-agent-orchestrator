@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -80,7 +81,10 @@ class RouterClient:
         return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
 
     def _url(self, path: str) -> str:
-        return f"{self.config.base_url}/{path.removeprefix('/v1/').lstrip('/')}"
+        rel = path.lstrip("/")
+        if urlsplit(self.config.base_url).path.strip("/"):
+            rel = rel.removeprefix("v1/")
+        return f"{self.config.base_url.rstrip('/')}/{rel}"
 
     async def post_json(
         self,
