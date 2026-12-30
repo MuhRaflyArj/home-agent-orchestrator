@@ -60,6 +60,53 @@ class TestRouterClient:
         assert seen["auth"] == "Bearer secret-key"
         assert seen["body"] == {"model": "muse-glimmer-30b", "messages": []}
 
+    @pytest.mark.parametrize(
+        ("base_url", "path", "expected"),
+        [
+            (
+                "http://127.0.0.1:8080",
+                "/v1/chat/completions",
+                "http://127.0.0.1:8080/v1/chat/completions",
+            ),
+            (
+                "http://127.0.0.1:8080/",
+                "v1/chat/completions",
+                "http://127.0.0.1:8080/v1/chat/completions",
+            ),
+            (
+                "http://127.0.0.1:8080/v1",
+                "/v1/chat/completions",
+                "http://127.0.0.1:8080/v1/chat/completions",
+            ),
+            (
+                "http://127.0.0.1:8080/v1",
+                "v1/chat/completions",
+                "http://127.0.0.1:8080/v1/chat/completions",
+            ),
+            (
+                "http://127.0.0.1:8080/v1/",
+                "v1/chat/completions",
+                "http://127.0.0.1:8080/v1/chat/completions",
+            ),
+        ],
+    )
+    async def test_url_join(self, base_url: str, path: str, expected: str) -> None:
+        """Preserves /v1 on root base_url and avoids doubling /v1 on relative paths."""
+        seen_url = ""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal seen_url
+            seen_url = str(request.url)
+            return httpx.Response(200, json={"ok": True})
+
+        cfg = EndpointConfig(base_url=base_url)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            upstream = RouterClient(cfg, None, client)
+            resp = await upstream.post_json(path, {"messages": []})
+
+        assert resp.status_code == 200
+        assert seen_url == expected
+
     async def test_stream_json(self) -> None:
         """Streams raw SSE bytes and closes the upstream response."""
         sse = b'data: {"id":"1"}\n\ndata: [DONE]\n\n'
