@@ -108,6 +108,14 @@ class TestSettingsConfig:
                 }
             )
 
+    def test_invalid_yaml(self, tmp_path: Path) -> None:
+        """Raises ValueError with file context when settings.yaml has invalid YAML."""
+        bad_file = tmp_path / "settings.yaml"
+        bad_file.write_text("router: [unclosed\n", encoding="utf-8")
+
+        with pytest.raises(ValueError, match="Invalid YAML"):
+            load_settings(bad_file)
+
     def test_missing_secret(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Raises RuntimeError when required secrets are missing and not allowed."""
         for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
