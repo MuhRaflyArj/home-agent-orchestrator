@@ -253,3 +253,28 @@ class TestRouterRoutes:
             resp = await client.get("/upstream/comfyui/system_stats", headers=headers)
         assert resp.status_code == 400
         assert not upstream_called
+
+    @pytest.mark.parametrize(
+        "raw_body",
+        [b"", b"{bad json", b"\xff\xfe"],
+        ids=["empty", "malformed", "non_utf8"],
+    )
+    async def test_invalid_json(self, monkeypatch: pytest.MonkeyPatch, raw_body: bytes) -> None:
+        """Returns 400 for empty, malformed, or non-UTF-8 JSON request bodies."""
+        set_router_env(monkeypatch)
+        upstream_called = False
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            nonlocal upstream_called
+            upstream_called = True
+            return httpx.Response(200, json={})
+
+        headers = {
+            "Authorization": "Bearer router-secret",
+            "Content-Type": "application/json",
+        }
+        async with make_router_client(handler) as client:
+            resp = await client.post("/v1/chat/completions", headers=headers, content=raw_body)
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "Invalid JSON request body"
+        assert not upstream_called
