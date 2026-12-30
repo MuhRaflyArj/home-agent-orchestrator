@@ -63,7 +63,7 @@ jobs:
 
       - name: Guard against tracked secrets or private files
         run: |
-          bad="$(git ls-files .env settings.yaml AGENTS.md agents/)"
+          bad="$(git ls-files '.env' '**/.env' '*.env.local' '**/*.env.local' 'settings.yaml' '**/settings.yaml' 'AGENTS.md' 'agents/')"
           if [ -n "$bad" ]; then
             echo "Forbidden tracked files found:"
             echo "$bad"
