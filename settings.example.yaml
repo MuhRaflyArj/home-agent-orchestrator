@@ -1,0 +1,76 @@
+router:
+  listen: "127.0.0.1:4000"
+
+endpoints:
+  primary:
+    base_url: "http://127.0.0.1:8080/v1"
+    api_key_env: "PRIMARY_API_KEY"
+
+  openrouter:
+    base_url: "https://openrouter.ai/api/v1"
+    api_key_env: "OPENROUTER_API_KEY"
+
+profiles:
+  chat-default:
+    endpoint: primary
+    model: "muse-glimmer-30b"
+
+  code-worker:
+    endpoint: primary
+    model: "qwen4-35b"
+
+  supervisor:
+    endpoint: primary
+    model: "muse-glimmer-30b"
+
+  decision-gate:
+    endpoint: primary
+    model: "onejev-9b"
+
+  embeddings:
+    endpoint: primary
+    model: "qwen3-vl-embedding-2b"
+
+  rerank:
+    endpoint: primary
+    model: "qwen3-reranker-4b"
+
+  tts:
+    endpoint: primary
+    model: "qwen3-tts"
+
+  stt:
+    endpoint: primary
+    model: "faster-whisper-large-v3-turbo"
+
+  image:
+    endpoint: primary
+    model: "flux"
+
+  comfyui:
+    endpoint: primary
+    path: "/upstream/comfyui"
+
+apps:
+  open_webui: true
+  searxng: true
+  dify: true
+  khoj: true
+  paperclip: true
+  penpot: true
+  firecrawl: true
+  qdrant: false
+  ntfy: false
+  observability: false
+
+clients:
+  hermes: true
+  opencode: true
+  obsidian: true
+
+modules:
+  remotion:
+    enabled: true
+    listen: "127.0.0.1:3001"
+  comfyui:
+    enabled: true
