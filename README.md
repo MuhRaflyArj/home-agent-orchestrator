@@ -35,8 +35,9 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    ```
 2. Install Python dependencies (requires Python `>=3.11` and [`uv`](https://docs.astral.sh/uv/)):
    ```bash
-   uv sync --locked
+   ./scripts/install/core.sh
    ```
+   (Or run `uv sync --locked` directly.)
 3. Validate configuration:
    ```bash
    uv run hao config check --settings settings.example.yaml --allow-missing-secrets
@@ -45,6 +46,15 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
 4. Run the loopback Model Router (127.0.0.1:4000):
    ```bash
    uv run hao router --host 127.0.0.1 --port 4000
+   ```
+   Or install it as a user-level background service (systemd --user / launchd):
+   ```bash
+   ./scripts/install/services.sh --dry-run
+   ./scripts/install/services.sh
+   ```
+5. Run the loopback smoke check (never calls paid cloud APIs):
+   ```bash
+   ./scripts/checks/providers.sh
    ```
 
 ## Verification Gate

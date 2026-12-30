@@ -1,0 +1,14 @@
+[Unit]
+Description=home-agent-orchestrator loopback Model Router
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO_ROOT__
+EnvironmentFile=__ENV_FILE__
+ExecStart=__UV_BIN__ run --locked hao router --host __HOST__ --port __PORT__ --settings __SETTINGS_PATH__ --env-file __ENV_FILE__
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
