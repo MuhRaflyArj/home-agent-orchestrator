@@ -37,6 +37,11 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    ```bash
    uv sync --locked
    ```
+3. Validate configuration:
+   ```bash
+   uv run hao config check --settings settings.example.yaml --allow-missing-secrets
+   uv run hao config check
+   ```
 
 ## Verification Gate
 
