@@ -7,7 +7,8 @@ import json
 import httpx
 import pytest
 
-from conftest import make_router_client, set_router_env
+from conftest import make_router_client, make_test_settings, set_router_env
+from router.app import create_app
 
 
 class TestRouterAuth:
@@ -280,3 +281,44 @@ class TestRouterRoutes:
         assert resp.status_code == 400
         assert resp.json()["detail"] == "Invalid JSON request body"
         assert not upstream_called
+
+
+class TestRouterLifespan:
+    async def test_repeated_lifespan_recreates_client(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Creates and closes a fresh owned AsyncClient on each lifespan cycle."""
+        set_router_env(monkeypatch)
+        real_async_client = httpx.AsyncClient
+        created: list[httpx.AsyncClient] = []
+
+        def fake_async_client(*, timeout: float = 600.0) -> httpx.AsyncClient:
+            client = real_async_client(
+                transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"ok": True})),
+                timeout=timeout,
+            )
+            created.append(client)
+            return client
+
+        monkeypatch.setattr("router.app.httpx.AsyncClient", fake_async_client)
+        app = create_app(make_test_settings())
+        assert created == []
+
+        headers = {"Authorization": "Bearer router-secret"}
+        for cycle in range(2):
+            async with app.router.lifespan_context(app):
+                assert len(created) == cycle + 1
+                assert not created[-1].is_closed
+                async with real_async_client(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://127.0.0.1:4000",
+                ) as api_client:
+                    resp = await api_client.post(
+                        "/v1/chat/completions",
+                        headers=headers,
+                        json={"model": "chat-default", "messages": []},
+                    )
+                assert resp.status_code == 200
+            assert created[-1].is_closed
+
+        assert created[0] is not created[1]

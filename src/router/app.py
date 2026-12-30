@@ -30,24 +30,34 @@ def create_app(
     http_client: httpx.AsyncClient | None = None,
 ) -> FastAPI:
     """Create the loopback Model Router FastAPI application."""
-    owns_client = http_client is None
-    client = http_client if http_client is not None else httpx.AsyncClient(timeout=600.0)
-    clients = {
-        name: RouterClient(
-            cfg,
-            os.environ.get(cfg.api_key_env) if cfg.api_key_env else None,
-            client,
-        )
-        for name, cfg in settings.endpoints.items()
-    }
+
+    def _build_clients(client: httpx.AsyncClient) -> dict[str, RouterClient]:
+        return {
+            name: RouterClient(
+                cfg,
+                os.environ.get(cfg.api_key_env) if cfg.api_key_env else None,
+                client,
+            )
+            for name, cfg in settings.endpoints.items()
+        }
+
+    clients: dict[str, RouterClient] = (
+        _build_clients(http_client) if http_client is not None else {}
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        nonlocal clients
+        owned: httpx.AsyncClient | None = None
+        if http_client is None:
+            owned = httpx.AsyncClient(timeout=600.0)
+            clients = _build_clients(owned)
         try:
             yield
         finally:
-            if owns_client:
-                await client.aclose()
+            if owned is not None:
+                clients = {}
+                await owned.aclose()
 
     app = FastAPI(
         title="home-agent-orchestrator Model Router",
