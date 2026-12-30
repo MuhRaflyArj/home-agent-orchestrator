@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import platform
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
+from conftest import REPO_ROOT
 from orchestrator.services import (
     LAUNCHD_TEMPLATE,
     SYSTEMD_TEMPLATE,
     build_substitutions,
+    install_service,
     render_template,
 )
 
@@ -29,8 +34,8 @@ class TestRouterServices:
 
         systemd = render_template(SYSTEMD_TEMPLATE, subs, xml=False)
         assert (
-            "ExecStart=/usr/local/bin/uv run --locked hao router --host 127.0.0.1 --port 4000 "
-            "--settings /tmp/repo&test/settings.yaml"
+            'ExecStart="/usr/local/bin/uv" run --locked hao router --host 127.0.0.1 --port 4000 '
+            '--settings "/tmp/repo&test/settings.yaml" --env-file "/tmp/repo&test/.env"'
         ) in systemd
         assert "__" not in systemd
 
@@ -49,4 +54,50 @@ class TestRouterServices:
                 settings_path=Path("/tmp/settings.yaml"),
                 env_file=Path("/tmp/.env"),
                 log_dir=Path("/tmp/logs"),
+            )
+
+    def test_systemd_restart(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Runs daemon-reload, enable, and restart using ~/.local/bin/uv on Linux."""
+        local_uv = tmp_path / ".local" / "bin" / "uv"
+        local_uv.parent.mkdir(parents=True)
+        local_uv.write_text("#!/bin/sh\n", encoding="utf-8")
+        local_uv.chmod(0o755)
+        env_file = tmp_path / ".env"
+        env_file.write_text("ROUTER_API_KEY=test-key\n", encoding="utf-8")
+
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str], *, check: bool = False) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setattr(shutil, "which", lambda _cmd: None)
+        monkeypatch.setattr(platform, "system", lambda: "Linux")
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr("orchestrator.services.wait_for_port", lambda _h, _p: None)
+
+        dest = install_service(
+            settings_path=REPO_ROOT / "settings.example.yaml",
+            env_file=env_file,
+        )
+
+        unit = Path(dest).read_text(encoding="utf-8")
+        assert f'ExecStart="{local_uv}"' in unit
+        assert calls == [
+            ["systemctl", "--user", "daemon-reload"],
+            ["systemctl", "--user", "enable", "hao-router.service"],
+            ["systemctl", "--user", "restart", "hao-router.service"],
+        ]
+
+    def test_missing_uv(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Raises RuntimeError when uv cannot be found on PATH or in ~/.local/bin."""
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setattr(shutil, "which", lambda _cmd: None)
+
+        with pytest.raises(RuntimeError, match="Required command not found: uv"):
+            install_service(
+                settings_path=REPO_ROOT / "settings.example.yaml",
+                env_file=tmp_path / ".env",
+                dry_run=True,
             )
