@@ -42,6 +42,16 @@ class TestConfigCheckCli:
         assert "missing secrets" in result.output
         assert "PRIMARY_API_KEY" in result.output
 
+    def test_invalid_yaml(self, cli_runner: CliRunner, tmp_path: Path) -> None:
+        """Exits with code 1 and clean error on malformed settings.yaml."""
+        bad_file = tmp_path / "settings.yaml"
+        bad_file.write_text("router: [unclosed\n", encoding="utf-8")
+
+        result = cli_runner.invoke(app, ["config", "check", "--settings", str(bad_file)])
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "[hao] ERROR: Invalid YAML" in result.output
+
 
 class TestRouterCli:
     def test_non_loopback(self, cli_runner: CliRunner) -> None:
@@ -122,3 +132,13 @@ class TestRouterCli:
         )
         assert override.exit_code == 0, override.output
         assert calls == [("127.0.0.1", 4123), ("127.0.0.1", 4567)]
+
+    def test_invalid_yaml(self, cli_runner: CliRunner, tmp_path: Path) -> None:
+        """Exits with code 1 and clean error on malformed settings.yaml."""
+        bad_file = tmp_path / "settings.yaml"
+        bad_file.write_text("router: [unclosed\n", encoding="utf-8")
+
+        result = cli_runner.invoke(app, ["router", "--settings", str(bad_file)])
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "[hao] ERROR: Invalid YAML" in result.output

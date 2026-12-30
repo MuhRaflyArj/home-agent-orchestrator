@@ -15,7 +15,10 @@ def load_settings(path: Path) -> SettingsConfig:
     """Parse and validate ``settings.yaml``."""
     if not path.is_file():
         raise FileNotFoundError(f"Config file not found: {path}")
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML in {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"Expected YAML mapping at root of {path}")
     return SettingsConfig.model_validate(data)
