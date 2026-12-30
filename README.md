@@ -65,6 +65,11 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    uv run hao logs <job-id>
    uv run hao approve <job-id>
    ```
+7. Run the unified MCP server (stdio or loopback HTTP on 127.0.0.1:4001):
+   ```bash
+   uv run hao mcp --transport stdio
+   uv run hao mcp --transport http --host 127.0.0.1 --port 4001
+   ```
 
 ## Verification Gate
 

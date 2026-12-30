@@ -12,6 +12,7 @@ import uvicorn
 from dotenv import load_dotenv
 
 from orchestrator.config import load_settings, parse_loopback_listen, validate_settings
+from orchestrator.mcp_server import McpServer, create_mcp_app
 from orchestrator.queue import JobStatus, JobStore, load_task_spec
 from orchestrator.runner import execute_job
 from router.app import create_app
@@ -267,6 +268,54 @@ def approve_cmd(
     target: JobStatus = "failed" if reject else "completed"
     updated = store.update_status(job_id, target, error=reason or None if reject else None)
     typer.echo(f"[hao] {updated.job_id}: {updated.status}")
+
+
+@app.command("mcp")
+def mcp_cmd(
+    transport: Annotated[
+        str,
+        typer.Option("--transport", help="Transport mode: stdio or http."),
+    ] = "stdio",
+    host: Annotated[
+        str,
+        typer.Option("--host", help="Loopback bind host for HTTP mode (must be 127.0.0.1)."),
+    ] = "127.0.0.1",
+    port: Annotated[
+        int,
+        typer.Option("--port", help="Loopback bind port for HTTP mode."),
+    ] = 4001,
+    db: DbOption = Path("jobs/hao.db"),
+    jobs_dir: JobsDirOption = Path("jobs"),
+    env_file: EnvFileOption = Path(".env"),
+) -> None:
+    """Run the unified orchestration MCP server over stdio or loopback HTTP."""
+    if transport == "stdio":
+        store = _open_store(db, jobs_dir)
+        McpServer(store).run_stdio()
+        return
+
+    if transport != "http":
+        typer.echo(
+            f"[hao] ERROR: Unsupported transport {transport!r} (use stdio or http)", err=True
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        listen_host, listen_port = parse_loopback_listen(f"{host}:{port}")
+    except ValueError as exc:
+        typer.echo(f"[hao] ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    _load_env(env_file)
+    if not os.environ.get("ROUTER_API_KEY", "").strip():
+        typer.echo(
+            "[hao] ERROR: Missing required secret environment variable: ROUTER_API_KEY",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    store = _open_store(db, jobs_dir)
+    uvicorn.run(create_mcp_app(store), host=listen_host, port=listen_port)
 
 
 def main() -> None:
