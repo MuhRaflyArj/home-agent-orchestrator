@@ -15,6 +15,7 @@ SKIP_HEADERS = frozenset(
         "authorization",
         "connection",
         "content-length",
+        "cookie",
         "host",
         "keep-alive",
         "proxy-authenticate",
@@ -46,8 +47,12 @@ class StreamResult:
 
 
 def filter_forward_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    """Strip hop-by-hop, Authorization, and Host headers before forwarding."""
-    return {k: v for k, v in headers.items() if k.lower() not in SKIP_HEADERS}
+    """Strip hop-by-hop, Cookie, Authorization, and Host headers before forwarding."""
+    skip = set(SKIP_HEADERS)
+    for k, v in headers.items():
+        if k.lower() == "connection":
+            skip.update(name.strip().lower() for name in v.split(",") if name.strip())
+    return {k: v for k, v in headers.items() if k.lower() not in skip}
 
 
 def _join_root_url(base_url: str, path: str) -> str:
