@@ -66,6 +66,21 @@ def wait_for_port(host: str, port: int, timeout: float = 10.0) -> None:
     raise RuntimeError(f"Router did not start listening on {host}:{port} within {timeout:.0f}s")
 
 
+def _resolve_uv_bin() -> str:
+    """Resolve an absolute executable path for uv."""
+    found = shutil.which("uv")
+    if found:
+        candidate = Path(found)
+        if not candidate.is_absolute():
+            candidate = candidate.resolve()
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    fallback = Path.home() / ".local" / "bin" / "uv"
+    if fallback.is_file() and os.access(fallback, os.X_OK):
+        return str(fallback)
+    raise RuntimeError("Required command not found: uv")
+
+
 def install_service(
     *,
     settings_path: Path,
@@ -75,7 +90,7 @@ def install_service(
     """Render and optionally enable the platform router service."""
     settings_cfg = load_settings(settings_path)
     host, port = parse_loopback_listen(settings_cfg.router.listen)
-    uv_bin = shutil.which("uv") or "uv"
+    uv_bin = _resolve_uv_bin()
     system = platform.system()
     log_dir = Path.home() / "Library" / "Logs" / "home-agent-orchestrator"
     subs = build_substitutions(
@@ -110,7 +125,8 @@ def install_service(
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(rendered, encoding="utf-8")
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-        subprocess.run(["systemctl", "--user", "enable", "--now", "hao-router.service"], check=True)
+        subprocess.run(["systemctl", "--user", "enable", "hao-router.service"], check=True)
+        subprocess.run(["systemctl", "--user", "restart", "hao-router.service"], check=True)
         wait_for_port(host, port)
         return str(dest)
 
