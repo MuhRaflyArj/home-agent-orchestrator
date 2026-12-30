@@ -35,6 +35,30 @@ class TestRouterAuth:
             resp = await client.get("/v1/models", headers={"Authorization": "Bearer anything"})
         assert resp.status_code == 503
 
+    async def test_whitespace_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Returns 503 when ROUTER_API_KEY contains only whitespace."""
+        set_router_env(monkeypatch, router_key="   \t\n  ")
+        async with make_router_client(lambda _r: httpx.Response(200, json={})) as client:
+            resp = await client.get("/v1/models", headers={"Authorization": "Bearer anything"})
+        assert resp.status_code == 503
+
+    async def test_non_ascii_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Rejects non-ASCII Bearer tokens with 401 instead of raising TypeError."""
+        set_router_env(monkeypatch)
+        async with make_router_client(lambda _r: httpx.Response(200, json={})) as client:
+            resp = await client.get(
+                "/v1/models",
+                headers=[(b"authorization", "Bearer café".encode("latin-1"))],
+            )
+        assert resp.status_code == 401
+
+    async def test_trimmed_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Strips leading and trailing whitespace from configured ROUTER_API_KEY."""
+        set_router_env(monkeypatch, router_key="  router-secret\n")
+        async with make_router_client(lambda _r: httpx.Response(200, json={})) as client:
+            resp = await client.get("/v1/models", headers={"Authorization": "Bearer router-secret"})
+        assert resp.status_code == 200
+
     async def test_models_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Lists all registered logical profiles when authenticated."""
         set_router_env(monkeypatch)
@@ -159,3 +183,98 @@ class TestRouterRoutes:
             )
         assert resp.status_code == 502
         assert len(calls) == 1
+
+    @pytest.mark.parametrize(
+        "raw_path",
+        [
+            "/upstream/comfyui/%2e%2e/%2e%2e/v1/models",
+            "/upstream/comfyui/sub/%2e%2e/%2e%2e/secret",
+            "/upstream/comfyui/..%5c..%5cetc/passwd",
+            "/upstream/comfyui/foo%5cbar",
+            "/upstream/comfyui/system_stats%3fadmin=1",
+            "/upstream/comfyui/system_stats%23fragment",
+            "/upstream/comfyui/bad%00path",
+            "/upstream/comfyui/bad%09path",
+            "/upstream/comfyui/bad%1fpath",
+        ],
+    )
+    async def test_comfyui_bad_path(self, monkeypatch: pytest.MonkeyPatch, raw_path: str) -> None:
+        """Rejects traversal, backslash, query, fragment, and control chars with 400."""
+        set_router_env(monkeypatch)
+        upstream_called = False
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            nonlocal upstream_called
+            upstream_called = True
+            return httpx.Response(200, json={})
+
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(handler) as client:
+            resp = await client.get(raw_path, headers=headers)
+        assert resp.status_code == 400
+        assert not upstream_called
+
+    async def test_comfyui_query(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Allows valid nested ComfyUI paths and forwards real query parameters."""
+        set_router_env(monkeypatch)
+        seen_urls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_urls.append(str(request.url))
+            return httpx.Response(200, json={"ok": True})
+
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(handler) as client:
+            resp = await client.get(
+                "/upstream/comfyui/view/item..v2.png?filename=a.png",
+                headers=headers,
+            )
+        assert resp.status_code == 200
+        assert seen_urls == [
+            "http://127.0.0.1:8080/upstream/comfyui/view/item..v2.png?filename=a.png"
+        ]
+
+    async def test_comfyui_prefix(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Rejects normalized paths escaping the configured prefix."""
+        set_router_env(monkeypatch)
+        monkeypatch.setattr(
+            "router.app.posixpath.normpath",
+            lambda _path: "/upstream/comfyui2/system_stats",
+        )
+        upstream_called = False
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            nonlocal upstream_called
+            upstream_called = True
+            return httpx.Response(200, json={})
+
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(handler) as client:
+            resp = await client.get("/upstream/comfyui/system_stats", headers=headers)
+        assert resp.status_code == 400
+        assert not upstream_called
+
+    @pytest.mark.parametrize(
+        "raw_body",
+        [b"", b"{bad json", b"\xff\xfe"],
+        ids=["empty", "malformed", "non_utf8"],
+    )
+    async def test_invalid_json(self, monkeypatch: pytest.MonkeyPatch, raw_body: bytes) -> None:
+        """Returns 400 for empty, malformed, or non-UTF-8 JSON request bodies."""
+        set_router_env(monkeypatch)
+        upstream_called = False
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            nonlocal upstream_called
+            upstream_called = True
+            return httpx.Response(200, json={})
+
+        headers = {
+            "Authorization": "Bearer router-secret",
+            "Content-Type": "application/json",
+        }
+        async with make_router_client(handler) as client:
+            resp = await client.post("/v1/chat/completions", headers=headers, content=raw_body)
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "Invalid JSON request body"
+        assert not upstream_called

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import posixpath
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -55,14 +56,14 @@ def create_app(
     )
 
     def require_auth(request: Request) -> None:
-        expected = os.environ.get("ROUTER_API_KEY")
+        expected = os.environ.get("ROUTER_API_KEY", "").strip()
         if not expected:
             raise HTTPException(status_code=503, detail="ROUTER_API_KEY is not configured")
         auth_header = request.headers.get("authorization", "")
         scheme, sep, token = auth_header.partition(" ")
         if not sep or scheme.lower() != "bearer" or not token:
             raise HTTPException(status_code=401, detail="Missing or invalid Bearer token")
-        if not hmac.compare_digest(token.strip(), expected):
+        if not hmac.compare_digest(token.strip().encode("utf-8"), expected.encode("utf-8")):
             raise HTTPException(status_code=401, detail="Invalid Bearer token")
 
     def resolve(profile_name: str) -> tuple[ProfileConfig, RouterClient]:
@@ -78,7 +79,10 @@ def create_app(
         *,
         allow_stream: bool = False,
     ) -> Response:
-        payload = await request.json()
+        try:
+            payload = await request.json()
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON request body") from exc
         if not isinstance(payload, dict):
             raise HTTPException(status_code=400, detail="Request body must be a JSON object")
         profile_name = str(payload.get("model") or default_profile)
@@ -176,14 +180,24 @@ def create_app(
         dependencies=[Depends(require_auth)],
     )
     async def comfyui_passthrough(path: str, request: Request) -> Response:
+        segments = path.replace("\\", "/").split("/")
+        if (
+            ".." in segments
+            or any(ch in path for ch in ("\\", "?", "#"))
+            or any(ord(ch) < 32 for ch in path)
+        ):
+            raise HTTPException(status_code=400, detail="Invalid ComfyUI path")
         profile, upstream = resolve("comfyui")
         prefix = (profile.path or "/upstream/comfyui").rstrip("/")
         target_path = f"{prefix}/{path.lstrip('/')}" if path else prefix
+        normalized = posixpath.normpath(target_path)
+        if normalized != prefix and not normalized.startswith(f"{prefix}/"):
+            raise HTTPException(status_code=400, detail="Invalid ComfyUI path")
         body = await request.body()
         try:
             resp = await upstream.passthrough(
                 request.method,
-                target_path,
+                normalized,
                 request.url.query,
                 request.headers,
                 body,
