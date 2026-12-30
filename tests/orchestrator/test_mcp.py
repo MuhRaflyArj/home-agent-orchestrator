@@ -1,0 +1,156 @@
+"""Tests for the minimal JSON-RPC 2.0 MCP server (stdio and loopback HTTP)."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from typer.testing import CliRunner
+
+from orchestrator.cli import app as cli_app
+from orchestrator.mcp_server import McpServer, create_mcp_app
+from orchestrator.queue import JobStore, TaskSpec
+
+
+class TestMcpProtocol:
+    def test_tools_list(self, tmp_path: Path) -> None:
+        """Returns only Milestone 2 orchestration tools."""
+        server = McpServer(JobStore(tmp_path / "hao.db", tmp_path / "jobs"))
+        resp = server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        assert resp is not None
+        names = {t["name"] for t in resp["result"]["tools"]}
+        assert names == {
+            "enqueue_task",
+            "get_job_status",
+            "get_job_report",
+            "list_jobs",
+            "approve_job",
+        }
+
+    def test_tool_flow(self, tmp_path: Path) -> None:
+        """Enqueues, lists, inspects, and approves jobs through MCP tool calls."""
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        server = McpServer(store)
+        task_file = tmp_path / "task.yaml"
+        task_file.write_text("id: demo\ntitle: Demo\n", encoding="utf-8")
+
+        enq = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "enqueue_task",
+                    "arguments": {"task_file": str(task_file), "job_id": "j1"},
+                },
+            }
+        )
+        assert enq is not None and enq["result"]["isError"] is False
+
+        listed = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "list_jobs", "arguments": {"status": "queued"}},
+            }
+        )
+        assert listed is not None and "j1" in listed["result"]["content"][0]["text"]
+
+        store.update_status("j1", "waiting_review")
+        (store.job_dir("j1") / "report.md").write_text("# Done\n", encoding="utf-8")
+
+        approved = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "approve_job", "arguments": {"job_id": "j1"}},
+            }
+        )
+        assert approved is not None and "completed" in approved["result"]["content"][0]["text"]
+
+        report = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "get_job_report", "arguments": {"job_id": "j1"}},
+            }
+        )
+        assert report is not None and "# Done" in report["result"]["content"][0]["text"]
+
+    def test_stdio_loop(self, tmp_path: Path) -> None:
+        """Handles newline-delimited JSON-RPC messages and skips notifications."""
+        server = McpServer(JobStore(tmp_path / "hao.db", tmp_path / "jobs"))
+        stdin = io.StringIO(
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+            '{"jsonrpc":"2.0","id":7,"method":"ping"}\n'
+            "{bad json\n"
+        )
+        stdout = io.StringIO()
+        server.run_stdio(stdin=stdin, stdout=stdout)
+        lines = [json.loads(line) for line in stdout.getvalue().splitlines()]
+        assert len(lines) == 2
+        assert lines[0]["id"] == 7 and lines[0]["result"] == {}
+        assert lines[1]["error"]["code"] == -32700
+
+
+class TestMcpHttp:
+    async def test_auth_and_tools(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Enforces Bearer auth on POST /mcp and serves unauthenticated /healthz."""
+        monkeypatch.setenv("ROUTER_API_KEY", "mcp-secret")
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        store.enqueue(TaskSpec(id="a", title="A"), job_id="ja")
+        app = create_mcp_app(store)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://127.0.0.1:4001",
+        ) as client:
+            assert (await client.get("/healthz")).status_code == 200
+            assert (
+                await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            ).status_code == 401
+            bad_tok = await client.post(
+                "/mcp",
+                headers=[(b"authorization", b"Bearer caf\xe9")],
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            )
+            assert bad_tok.status_code == 401
+            bad_json = await client.post(
+                "/mcp",
+                headers={"Authorization": "Bearer mcp-secret"},
+                content=b"{broken",
+            )
+            assert bad_json.status_code == 400
+            ok = await client.post(
+                "/mcp",
+                headers={"Authorization": "Bearer mcp-secret"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            )
+            assert ok.status_code == 200
+            assert len(ok.json()["result"]["tools"]) == 5
+
+    def test_cli_non_loopback(self, cli_runner: CliRunner, tmp_path: Path) -> None:
+        """Refuses to start MCP HTTP transport on non-loopback host."""
+        res = cli_runner.invoke(
+            cli_app,
+            [
+                "mcp",
+                "--transport",
+                "http",
+                "--host",
+                "0.0.0.0",
+                "--db",
+                str(tmp_path / "hao.db"),
+                "--jobs-dir",
+                str(tmp_path / "jobs"),
+            ],
+        )
+        assert res.exit_code == 1
+        assert "127.0.0.1" in res.output
+        assert not (tmp_path / "hao.db").exists()

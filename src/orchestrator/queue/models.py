@@ -65,7 +65,6 @@ class TaskSpec(BaseModel):
     max_retries: int = Field(default=1, ge=0)
     max_review_rounds: int = Field(default=2, ge=0)
     require_human_approval: bool = False
-    use_worktree: bool = True
     checks: list[CheckSpec] = Field(default_factory=list)
 
     @field_validator("id")

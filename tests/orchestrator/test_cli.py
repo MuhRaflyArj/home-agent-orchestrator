@@ -142,3 +142,50 @@ class TestRouterCli:
         assert result.exit_code == 1
         assert isinstance(result.exception, SystemExit)
         assert "[hao] ERROR: Invalid YAML" in result.output
+
+
+class TestQueueCli:
+    def test_lifecycle(self, cli_runner: CliRunner, tmp_path: Path) -> None:
+        """Enqueues a task, inspects status, approves from waiting_review, and reads report."""
+        from orchestrator.queue import JobStore, TaskSpec
+
+        db = tmp_path / "hao.db"
+        jobs_dir = tmp_path / "jobs"
+        task_file = tmp_path / "task.yaml"
+        task_file.write_text("id: demo\ntitle: Demo\n", encoding="utf-8")
+
+        enq = cli_runner.invoke(
+            app,
+            [
+                "enqueue",
+                str(task_file),
+                "--job-id",
+                "j1",
+                "--db",
+                str(db),
+                "--jobs-dir",
+                str(jobs_dir),
+            ],
+        )
+        assert enq.exit_code == 0, enq.output
+        assert "j1" in enq.output
+
+        st = cli_runner.invoke(app, ["status", "j1", "--db", str(db), "--jobs-dir", str(jobs_dir)])
+        assert st.exit_code == 0 and "queued" in st.output
+
+        store = JobStore(db, jobs_dir)
+        store.enqueue(TaskSpec(id="rev", title="Rev"), job_id="j2")
+        store.update_status("j2", "waiting_review")
+        (store.job_dir("j2") / "report.md").write_text("# Report j2\n", encoding="utf-8")
+        (store.job_dir("j2") / "logs" / "worker.log").write_text("log ok\n", encoding="utf-8")
+
+        apr = cli_runner.invoke(
+            app, ["approve", "j2", "--db", str(db), "--jobs-dir", str(jobs_dir)]
+        )
+        assert apr.exit_code == 0 and "completed" in apr.output
+
+        rep = cli_runner.invoke(app, ["report", "j2", "--db", str(db), "--jobs-dir", str(jobs_dir)])
+        assert rep.exit_code == 0 and "# Report j2" in rep.output
+
+        logs = cli_runner.invoke(app, ["logs", "j2", "--db", str(db), "--jobs-dir", str(jobs_dir)])
+        assert logs.exit_code == 0 and "log ok" in logs.output
