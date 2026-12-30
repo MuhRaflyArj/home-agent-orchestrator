@@ -15,6 +15,7 @@ from orchestrator.services import (
     SYSTEMD_TEMPLATE,
     build_substitutions,
     install_service,
+    main,
     render_template,
 )
 
@@ -101,3 +102,27 @@ class TestRouterServices:
                 env_file=tmp_path / ".env",
                 dry_run=True,
             )
+
+    def test_missing_settings(self, tmp_path: Path) -> None:
+        """Raises FileNotFoundError when explicit --settings path does not exist."""
+        missing = tmp_path / "missing.yaml"
+        with pytest.raises(FileNotFoundError, match="Config file not found"):
+            main(["--settings", str(missing), "--dry-run"])
+
+    def test_default_settings(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Falls back to settings.example.yaml when --settings is omitted."""
+        example = tmp_path / "settings.example.yaml"
+        example.write_text((REPO_ROOT / "settings.example.yaml").read_text(encoding="utf-8"))
+        local_uv = tmp_path / ".local" / "bin" / "uv"
+        local_uv.parent.mkdir(parents=True)
+        local_uv.write_text("#!/bin/sh\n", encoding="utf-8")
+        local_uv.chmod(0o755)
+        monkeypatch.setattr("orchestrator.services.REPO_ROOT", tmp_path)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setattr(shutil, "which", lambda _cmd: None)
+
+        code = main(["--dry-run"])
+        assert code == 0
+        assert str(example) in capsys.readouterr().out
