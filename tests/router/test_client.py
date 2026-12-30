@@ -135,14 +135,14 @@ class TestRouterClient:
         assert data == sse
 
     async def test_post_multipart(self) -> None:
-        """Forwards multipart form data and file upload with rewritten model."""
+        """Forwards multipart form data, repeated keys, and rewritten model."""
         seen_url = ""
+        seen_body = b""
 
         def handler(request: httpx.Request) -> httpx.Response:
-            nonlocal seen_url
+            nonlocal seen_url, seen_body
             seen_url = str(request.url)
-            assert b"faster-whisper-large-v3-turbo" in request.content
-            assert b"clip.wav" in request.content
+            seen_body = request.content
             return httpx.Response(200, json={"text": "hi"})
 
         cfg = EndpointConfig(base_url="http://127.0.0.1:8080/v1")
@@ -150,13 +150,24 @@ class TestRouterClient:
             upstream = RouterClient(cfg, None, client)
             resp = await upstream.post_multipart(
                 "/v1/audio/transcriptions",
-                {"language": "en"},
+                [
+                    ("model", "stt"),
+                    ("language", "en"),
+                    ("timestamp_granularities[]", "word"),
+                    ("timestamp_granularities[]", "segment"),
+                ],
                 ("clip.wav", b"123", "audio/wav"),
                 model="faster-whisper-large-v3-turbo",
             )
 
         assert resp.status_code == 200
         assert seen_url == "http://127.0.0.1:8080/v1/audio/transcriptions"
+        assert b"faster-whisper-large-v3-turbo" in seen_body
+        assert b'name="model"\r\n\r\nstt\r\n' not in seen_body
+        assert seen_body.count(b'name="timestamp_granularities[]"') == 2
+        assert b"word" in seen_body
+        assert b"segment" in seen_body
+        assert b"clip.wav" in seen_body
 
     async def test_passthrough_root(self) -> None:
         """Strips trailing /v1, preserves query/headers, and replaces caller auth."""

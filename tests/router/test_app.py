@@ -131,6 +131,37 @@ class TestRouterRoutes:
             comfy = await client.get("/upstream/comfyui/system_stats", headers=headers)
             assert comfy.status_code == 200 and comfy.json() == {"devices": []}
 
+    async def test_transcriptions_repeated_fields(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Preserves repeated multipart fields and skips extra file uploads."""
+        set_router_env(monkeypatch)
+        seen_body = b""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal seen_body
+            seen_body = request.content
+            return httpx.Response(200, json={"text": "hello"})
+
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(handler) as client:
+            resp = await client.post(
+                "/v1/audio/transcriptions",
+                headers=headers,
+                data={
+                    "model": "stt",
+                    "timestamp_granularities[]": ["word", "segment"],
+                },
+                files=[
+                    ("file", ("clip.wav", b"123", "audio/wav")),
+                    ("extra", ("ignored.txt", b"abc", "text/plain")),
+                ],
+            )
+        assert resp.status_code == 200
+        assert seen_body.count(b'name="timestamp_granularities[]"') == 2
+        assert b"word" in seen_body
+        assert b"segment" in seen_body
+        assert b'name="extra"' not in seen_body
+        assert b"ignored.txt" not in seen_body
+
     async def test_unknown_profile(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Returns 404 when a request specifies an unknown profile name."""
         set_router_env(monkeypatch)

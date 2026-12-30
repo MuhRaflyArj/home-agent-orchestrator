@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -135,12 +135,19 @@ class RouterClient:
     async def post_multipart(
         self,
         path: str,
-        form_data: dict[str, str],
+        form_data: Sequence[tuple[str, str]],
         file_field: tuple[str, bytes, str],
         model: str | None = None,
     ) -> ProxyResponse:
         """Forward a multipart POST request with an optional model rewrite."""
-        data = {**form_data, "model": model} if model is not None else dict(form_data)
+        pairs = (
+            [(k, v) for k, v in form_data if k != "model"] + [("model", model)]
+            if model is not None
+            else list(form_data)
+        )
+        data: dict[str, list[str]] = {}
+        for k, v in pairs:
+            data.setdefault(k, []).append(v)
         resp = await self.client.post(
             self._url(path),
             data=data,

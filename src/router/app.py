@@ -145,16 +145,21 @@ def create_app(
         request: Request,
         file: UploadFile = File(...),  # noqa: B008
     ) -> Response:
-        form = await request.form()
-        form_data = {k: str(v) for k, v in form.items() if k != "file"}
-        profile_name = form_data.get("model") or "stt"
-        profile, upstream = resolve(profile_name)
-        file_bytes = await file.read()
-        file_field = (
-            file.filename or "audio.wav",
-            file_bytes,
-            file.content_type or "application/octet-stream",
-        )
+        try:
+            async with request.form() as form:
+                form_data = [
+                    (k, v) for k, v in form.multi_items() if k != "file" and isinstance(v, str)
+                ]
+                profile_name = next((v for k, v in form_data if k == "model" and v), "stt")
+                profile, upstream = resolve(profile_name)
+                file_bytes = await file.read()
+                file_field = (
+                    file.filename or "audio.wav",
+                    file_bytes,
+                    file.content_type or "application/octet-stream",
+                )
+        finally:
+            await file.close()
         try:
             resp = await upstream.post_multipart(
                 "/v1/audio/transcriptions",
