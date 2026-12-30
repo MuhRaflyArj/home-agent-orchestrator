@@ -1,13 +1,17 @@
-"""Thin Typer CLI composition root for ``hao``."""
+"""Thin Typer CLI composition root for hao."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Annotated
 
 import typer
+import uvicorn
+from dotenv import load_dotenv
 
-from orchestrator.config import validate_settings
+from orchestrator.config import load_settings, parse_loopback_listen, validate_settings
+from router.app import create_app
 
 app = typer.Typer(
     name="hao",
@@ -63,6 +67,39 @@ def config_check(
         typer.echo(f"[hao] WARN: missing secrets: {', '.join(missing)}")
 
 
+@app.command("router")
+def run_router(
+    host: Annotated[
+        str,
+        typer.Option("--host", help="Loopback bind host (must be 127.0.0.1)."),
+    ] = "127.0.0.1",
+    port: Annotated[
+        int,
+        typer.Option("--port", help="Loopback bind port."),
+    ] = 4000,
+    settings: SettingsOption = Path("settings.yaml"),
+    env_file: EnvFileOption = Path(".env"),
+) -> None:
+    """Run the loopback Model Router on 127.0.0.1."""
+    try:
+        listen_host, listen_port = parse_loopback_listen(f"{host}:{port}")
+        settings_cfg = load_settings(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"[hao] ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if env_file.is_file():
+        load_dotenv(env_file, override=False)
+    if not os.environ.get("ROUTER_API_KEY"):
+        typer.echo(
+            "[hao] ERROR: Missing required secret environment variable: ROUTER_API_KEY",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    uvicorn.run(create_app(settings_cfg), host=listen_host, port=listen_port)
+
+
 def main() -> None:
-    """Entrypoint for the ``hao`` console script."""
+    """Entrypoint for the hao console script."""
     app()

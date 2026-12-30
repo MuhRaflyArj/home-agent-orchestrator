@@ -1,0 +1,195 @@
+"""FastAPI composition root for the loopback Model Router."""
+
+from __future__ import annotations
+
+import hmac
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
+
+from orchestrator.config.models import ProfileConfig, SettingsConfig
+from router.client import ProxyResponse, RouterClient
+
+
+def _to_response(proxy_resp: ProxyResponse) -> Response:
+    return Response(
+        content=proxy_resp.content,
+        status_code=proxy_resp.status_code,
+        media_type=proxy_resp.media_type,
+    )
+
+
+def create_app(
+    settings: SettingsConfig,
+    http_client: httpx.AsyncClient | None = None,
+) -> FastAPI:
+    """Create the loopback Model Router FastAPI application."""
+    owns_client = http_client is None
+    client = http_client if http_client is not None else httpx.AsyncClient(timeout=600.0)
+    clients = {
+        name: RouterClient(
+            cfg,
+            os.environ.get(cfg.api_key_env) if cfg.api_key_env else None,
+            client,
+        )
+        for name, cfg in settings.endpoints.items()
+    }
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            if owns_client:
+                await client.aclose()
+
+    app = FastAPI(
+        title="home-agent-orchestrator Model Router",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    def require_auth(request: Request) -> None:
+        expected = os.environ.get("ROUTER_API_KEY")
+        if not expected:
+            raise HTTPException(status_code=503, detail="ROUTER_API_KEY is not configured")
+        auth_header = request.headers.get("authorization", "")
+        scheme, sep, token = auth_header.partition(" ")
+        if not sep or scheme.lower() != "bearer" or not token:
+            raise HTTPException(status_code=401, detail="Missing or invalid Bearer token")
+        if not hmac.compare_digest(token.strip(), expected):
+            raise HTTPException(status_code=401, detail="Invalid Bearer token")
+
+    def resolve(profile_name: str) -> tuple[ProfileConfig, RouterClient]:
+        profile = settings.profiles.get(profile_name)
+        if profile is None:
+            raise HTTPException(status_code=404, detail=f"Unknown profile: {profile_name!r}")
+        return profile, clients[profile.endpoint]
+
+    async def forward_json(
+        request: Request,
+        path: str,
+        default_profile: str,
+        *,
+        allow_stream: bool = False,
+    ) -> Response:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="Request body must be a JSON object")
+        profile_name = str(payload.get("model") or default_profile)
+        profile, upstream = resolve(profile_name)
+        model = profile.model or profile_name
+        try:
+            if allow_stream and payload.get("stream"):
+                stream = await upstream.stream_json(path, payload, model=model)
+                return StreamingResponse(
+                    stream.chunks,
+                    status_code=stream.status_code,
+                    media_type=stream.media_type,
+                )
+            resp = await upstream.post_json(path, payload, model=model)
+            return _to_response(resp)
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "endpoints": sorted(settings.endpoints.keys()),
+            "profiles": sorted(settings.profiles.keys()),
+        }
+
+    @app.get("/v1/models", dependencies=[Depends(require_auth)])
+    async def list_models() -> dict[str, Any]:
+        return {
+            "object": "list",
+            "data": [
+                {"id": name, "object": "model", "owned_by": profile.endpoint}
+                for name, profile in settings.profiles.items()
+            ],
+        }
+
+    @app.post("/v1/chat/completions", dependencies=[Depends(require_auth)])
+    async def chat_completions(request: Request) -> Response:
+        return await forward_json(
+            request,
+            "/v1/chat/completions",
+            "chat-default",
+            allow_stream=True,
+        )
+
+    @app.post("/v1/embeddings", dependencies=[Depends(require_auth)])
+    async def embeddings(request: Request) -> Response:
+        return await forward_json(request, "/v1/embeddings", "embeddings")
+
+    @app.post("/v1/rerank", dependencies=[Depends(require_auth)])
+    async def rerank(request: Request) -> Response:
+        return await forward_json(request, "/v1/rerank", "rerank")
+
+    @app.post("/v1/systemone", dependencies=[Depends(require_auth)])
+    async def systemone(request: Request) -> Response:
+        return await forward_json(request, "/v1/systemone", "decision-gate")
+
+    @app.post("/v1/audio/speech", dependencies=[Depends(require_auth)])
+    async def audio_speech(request: Request) -> Response:
+        return await forward_json(request, "/v1/audio/speech", "tts")
+
+    @app.post("/v1/audio/transcriptions", dependencies=[Depends(require_auth)])
+    async def audio_transcriptions(
+        request: Request,
+        file: UploadFile = File(...),  # noqa: B008
+    ) -> Response:
+        form = await request.form()
+        form_data = {k: str(v) for k, v in form.items() if k != "file"}
+        profile_name = form_data.get("model") or "stt"
+        profile, upstream = resolve(profile_name)
+        file_bytes = await file.read()
+        file_field = (
+            file.filename or "audio.wav",
+            file_bytes,
+            file.content_type or "application/octet-stream",
+        )
+        try:
+            resp = await upstream.post_multipart(
+                "/v1/audio/transcriptions",
+                form_data,
+                file_field,
+                model=profile.model or profile_name,
+            )
+            return _to_response(resp)
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/v1/images/generations", dependencies=[Depends(require_auth)])
+    async def images_generations(request: Request) -> Response:
+        return await forward_json(request, "/v1/images/generations", "image")
+
+    @app.api_route(
+        "/upstream/comfyui/{path:path}",
+        methods=["GET", "POST", "PUT", "DELETE"],
+        dependencies=[Depends(require_auth)],
+    )
+    async def comfyui_passthrough(path: str, request: Request) -> Response:
+        profile, upstream = resolve("comfyui")
+        prefix = (profile.path or "/upstream/comfyui").rstrip("/")
+        target_path = f"{prefix}/{path.lstrip('/')}" if path else prefix
+        body = await request.body()
+        try:
+            resp = await upstream.passthrough(
+                request.method,
+                target_path,
+                request.url.query,
+                request.headers,
+                body,
+            )
+            return _to_response(resp)
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return app
