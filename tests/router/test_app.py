@@ -35,6 +35,30 @@ class TestRouterAuth:
             resp = await client.get("/v1/models", headers={"Authorization": "Bearer anything"})
         assert resp.status_code == 503
 
+    async def test_whitespace_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Returns 503 when ROUTER_API_KEY contains only whitespace."""
+        set_router_env(monkeypatch, router_key="   \t\n  ")
+        async with make_router_client(lambda _r: httpx.Response(200, json={})) as client:
+            resp = await client.get("/v1/models", headers={"Authorization": "Bearer anything"})
+        assert resp.status_code == 503
+
+    async def test_non_ascii_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Rejects non-ASCII Bearer tokens with 401 instead of raising TypeError."""
+        set_router_env(monkeypatch)
+        async with make_router_client(lambda _r: httpx.Response(200, json={})) as client:
+            resp = await client.get(
+                "/v1/models",
+                headers=[(b"authorization", "Bearer café".encode("latin-1"))],
+            )
+        assert resp.status_code == 401
+
+    async def test_trimmed_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Strips leading and trailing whitespace from configured ROUTER_API_KEY."""
+        set_router_env(monkeypatch, router_key="  router-secret\n")
+        async with make_router_client(lambda _r: httpx.Response(200, json={})) as client:
+            resp = await client.get("/v1/models", headers={"Authorization": "Bearer router-secret"})
+        assert resp.status_code == 200
+
     async def test_models_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Lists all registered logical profiles when authenticated."""
         set_router_env(monkeypatch)

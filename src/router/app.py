@@ -56,14 +56,14 @@ def create_app(
     )
 
     def require_auth(request: Request) -> None:
-        expected = os.environ.get("ROUTER_API_KEY")
+        expected = os.environ.get("ROUTER_API_KEY", "").strip()
         if not expected:
             raise HTTPException(status_code=503, detail="ROUTER_API_KEY is not configured")
         auth_header = request.headers.get("authorization", "")
         scheme, sep, token = auth_header.partition(" ")
         if not sep or scheme.lower() != "bearer" or not token:
             raise HTTPException(status_code=401, detail="Missing or invalid Bearer token")
-        if not hmac.compare_digest(token.strip(), expected):
+        if not hmac.compare_digest(token.strip().encode("utf-8"), expected.encode("utf-8")):
             raise HTTPException(status_code=401, detail="Invalid Bearer token")
 
     def resolve(profile_name: str) -> tuple[ProfileConfig, RouterClient]:
