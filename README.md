@@ -2,7 +2,7 @@
 
 Provider-agnostic agentic orchestration, self-hosted AI apps, and media pipelines — the companion repository to [`home-inference-rig`](https://github.com/MuhRaflyArj/home-inference-rig).
 
-Talks to any mix of local inference rigs, remote self-hosted hosts, and commercial APIs (OpenAI, Anthropic, Gemini, OpenRouter) through a single declarative `providers.yaml` registry and loopback Model Router (`127.0.0.1:4000`).
+Talks to any OpenAI-compatible inference backend through a single unified `settings.yaml` and thin loopback Model Router (`127.0.0.1:4000`).
 
 ## Planned Stack
 
@@ -16,18 +16,41 @@ Talks to any mix of local inference rigs, remote self-hosted hosts, and commerci
   - **Paperclip** — multi-agent organization & task orchestration UI
   - **Penpot** (+ Penpot MCP) — open-source Figma alternative
   - **Firecrawl** (+ Firecrawl MCP) — web crawling & clean Markdown extraction
+  - **Qdrant** *(optional)* — shared vector database
   - **ntfy** *(optional)* — push notifications for jobs, renders, and alerts
 - **Media Modules (`modules/`, opt-in):**
   - **Remotion** — Node 22 video rendering pipeline & concurrency-1 Fastify worker (`127.0.0.1:3001`)
   - **ComfyUI** — versioned audio/image/video workflow JSONs, custom-node manifest, and API client
 - **2-Layer Monitoring & Usage Telemetry:**
   - **Layer 1 (`home-inference-rig`):** per-model/per-modality usage ledger (`usage.db`), Prometheus `/metrics`, GPU/RAM/`tmpfs`/swap health.
-  - **Layer 2 (`home-agent-orchestrator`):** Langfuse tracing & cloud spend + Prometheus/Grafana (or Uptime Kuma/Beszel) dashboards + optional `ntfy` alerts.
+  - **Layer 2 (`home-agent-orchestrator`):** Langfuse tracing + Prometheus/Grafana/Alertmanager dashboards + optional `ntfy` alerts.
+
+## Setup
+
+1. Copy the secret-free templates and restrict permissions on `.env`:
+   ```bash
+   cp settings.example.yaml settings.yaml
+   cp .env.example .env
+   chmod 600 .env
+   ```
+2. Install Python dependencies (requires Python `>=3.11` and [`uv`](https://docs.astral.sh/uv/)):
+   ```bash
+   uv sync --locked
+   ```
+
+## Verification Gate
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy
+uv run pytest
+```
 
 ## Security Baseline
 
 - All local services bind strictly to `127.0.0.1`; remote and Docker-to-host access uses an explicit ingress layer (Tailscale Serve, loopback-scoped reverse proxy, or SSH tunnel).
-- Non-secret config (`providers.yaml`, `apps.yaml`) is separated from secrets (`.env`, `0600`, gitignored).
+- Non-secret config (`settings.yaml`) is separated from secrets (`.env`, `0600`, gitignored).
 
 ## License
 
