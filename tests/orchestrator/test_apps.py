@@ -8,11 +8,14 @@ from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 
 from conftest import REPO_ROOT, make_test_settings
 from orchestrator.apps import (
     COMPOSE_FILE,
+    REQUIRED_PROFILE_SECRETS,
     _probe_health,
+    _run_compose_config,
     available_profiles,
     build_compose_command,
     check_compose_loopback_bindings,
@@ -361,11 +364,20 @@ class TestAppsCli:
 
     @pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not installed")
     def test_check_repo_compose(self, capsys: pytest.CaptureFixture[str]) -> None:
-        """Validates core repo Docker Compose profiles and loopback bindings."""
+        """Validates all 9 repo Docker Compose profiles, loopback bindings, and unique ports."""
         assert COMPOSE_FILE.is_file()
-        profiles = available_profiles()
-        for expected in ("open-webui", "searxng", "firecrawl"):
-            assert expected in profiles
+        expected = [
+            "open-webui",
+            "searxng",
+            "firecrawl",
+            "dify",
+            "khoj",
+            "paperclip",
+            "penpot",
+            "qdrant",
+            "ntfy",
+        ]
+        assert available_profiles() == expected
         code = main(
             [
                 "check",
@@ -376,7 +388,27 @@ class TestAppsCli:
         )
         out = capsys.readouterr().out
         assert code == 0, out
-        assert "PASS: profile open-webui" in out
-        assert "PASS: profile searxng" in out
-        assert "PASS: profile firecrawl" in out
+        for name in expected:
+            assert f"PASS: profile {name}" in out
         assert "PASS: combined profiles" in out
+
+        combined = yaml.safe_load(_run_compose_config(COMPOSE_FILE, None, expected))
+        seen_ports: dict[str, str] = {}
+        for svc_name, svc in (combined.get("services") or {}).items():
+            for port in svc.get("ports") or []:
+                published = str(port["published"]) if isinstance(port, dict) else port.split(":")[1]
+                assert published not in seen_ports, (
+                    f"Port {published} collides between {seen_ports[published]} and {svc_name}"
+                )
+                seen_ports[published] = svc_name
+
+    def test_profile_secrets_in_env_example(self) -> None:
+        """Ensures every REQUIRED_PROFILE_SECRETS key is documented in root .env.example."""
+        env_keys = {
+            line.split("=", 1)[0].strip()
+            for line in (REPO_ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+            if "=" in line and not line.lstrip().startswith("#")
+        }
+        for profile, keys in REQUIRED_PROFILE_SECRETS.items():
+            for key in keys:
+                assert key in env_keys, f"{profile} requires {key}, missing from .env.example"
