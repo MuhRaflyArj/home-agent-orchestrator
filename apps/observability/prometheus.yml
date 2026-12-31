@@ -22,6 +22,9 @@ scrape_configs:
       - targets:
           - "alertmanager:9093"
 
+  # Default install scrapes only prometheus and alertmanager above. HAO
+  # router metrics are available independently at the loopback router
+  # (127.0.0.1:4000/metrics, Bearer ROUTER_API_KEY) with no HIR counters.
   # Layer 2: uncomment and set your ROUTER_DOCKER_URL host (plus bearer token file) to scrape hao router.
   # - job_name: "hao-router"
   #   metrics_path: /metrics
@@ -32,7 +35,12 @@ scrape_configs:
   #     - targets:
   #         - "<host>.<tailnet>.ts.net"
 
-  # Layer 1: uncomment to scrape home-inference-rig per docs/telemetry-contract.md.
+  # Layer 1 (PROPOSED): the hir_* counters in docs/telemetry-contract.md
+  # have no implementation found yet. Verify a live target first (fetch
+  # its /metrics and confirm a named hir_* counter is present), then
+  # uncomment this job with the real target, reload, and confirm
+  # up{job="home-inference-rig"} == 1 before enabling the commented
+  # hir-layer1-rig alerts in alerts.yml.
   # - job_name: "home-inference-rig"
   #   metrics_path: /metrics
   #   scheme: https

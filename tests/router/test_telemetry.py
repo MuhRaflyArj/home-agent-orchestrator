@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 
 from conftest import REPO_ROOT, make_router_client, set_router_env
 from router.telemetry import (
@@ -177,6 +178,60 @@ class TestRouterTelemetryRoutes:
         assert 'route="/v1/chat/completions",status_code="200"} 1' in resp.text
         assert 'kind="prompt"} 20' in resp.text
         assert 'kind="completion"} 10' in resp.text
+
+    def test_contract_doc_labels_proposed(self) -> None:
+        """Labels the HIR contract PROPOSED and HAO Layer 2 metrics AVAILABLE in the doc."""
+        text = (REPO_ROOT / "docs" / "telemetry-contract.md").read_text(encoding="utf-8")
+        normalized = " ".join(
+            stripped for line in text.splitlines() if (stripped := line.lstrip(">").strip())
+        )
+        assert "PROPOSED (Layer 1)" in normalized
+        assert "AVAILABLE (Layer 2)" in normalized
+        assert "no implementation of the named `hir_*` counters was found" in normalized
+        assert "hao_router_up" in normalized
+
+
+class TestObservabilityDefaults:
+    def test_default_scrape_jobs_exclude_hir(self) -> None:
+        """Default prometheus.yml scrapes only itself and alertmanager, with HIR commented."""
+        path = REPO_ROOT / "apps" / "observability" / "prometheus.yml"
+        parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert isinstance(parsed, dict)
+        assert [job["job_name"] for job in parsed["scrape_configs"]] == [
+            "prometheus",
+            "alertmanager",
+        ]
+        active = [
+            line
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        ]
+        assert not any("home-inference-rig" in line for line in active)
+        assert any(
+            "home-inference-rig" in line for line in path.read_text(encoding="utf-8").splitlines()
+        )
+
+    def test_hir_alerts_commented_by_default(self) -> None:
+        """Only the HAO alert group is active; the HIR group stays a commented sample."""
+        path = REPO_ROOT / "apps" / "observability" / "alerts.yml"
+        parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert isinstance(parsed, dict)
+        assert [group["name"] for group in parsed["groups"]] == ["hao-layer2-router"]
+        active = [
+            line
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        ]
+        assert not any("hir_" in line for line in active)
+        assert any(
+            "hir-layer1-rig" in line for line in path.read_text(encoding="utf-8").splitlines()
+        )
+
+    def test_hao_metrics_available_without_hir(self) -> None:
+        """Fresh HAO metrics render hao_router_up with no requests and no hir_ series."""
+        rendered = RouterMetrics().render_prometheus()
+        assert "hao_router_up 1" in rendered
+        assert "hir_" not in rendered
 
     def test_contract_doc_exists(self) -> None:
         """Verifies versioned Layer 1 contract spec documents modalities and usage.db schema."""
