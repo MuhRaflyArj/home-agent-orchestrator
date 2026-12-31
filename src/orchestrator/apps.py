@@ -14,13 +14,11 @@ import httpx
 import yaml
 from dotenv import dotenv_values
 
-from orchestrator.config import SettingsConfig, load_settings
+from orchestrator.config import SettingsConfig, is_placeholder_secret, load_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 APPS_DIR = REPO_ROOT / "apps"
 COMPOSE_FILE = APPS_DIR / "docker-compose.yml"
-_PLACEHOLDER_TOKEN = "<token_here>"
-_PLACEHOLDER_URL = "<url_here>"
 
 APP_PROFILES: dict[str, str] = {
     "open_webui": "open-webui",
@@ -74,7 +72,7 @@ REQUIRED_PROFILE_SECRETS: dict[str, tuple[str, ...]] = {
 def validate_router_docker_url(raw_url: str) -> str:
     """Validate ROUTER_DOCKER_URL origin and strip any trailing slash."""
     cleaned = raw_url.strip()
-    if not cleaned or cleaned == _PLACEHOLDER_URL:
+    if is_placeholder_secret(cleaned):
         raise ValueError("ROUTER_DOCKER_URL is missing or still placeholder '<url_here>'")
     parsed = urlsplit(cleaned)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -278,13 +276,15 @@ def _cmd_install(args: argparse.Namespace) -> int:
     if not args.down:
         env_map = _load_env_mapping(env_file)
         api_key = env_map.get("ROUTER_API_KEY", "").strip()
-        if not api_key or api_key == _PLACEHOLDER_TOKEN:
-            raise RuntimeError("Missing required secret environment variable: ROUTER_API_KEY")
+        if is_placeholder_secret(api_key):
+            raise RuntimeError(
+                "Missing or placeholder required secret environment variable: ROUTER_API_KEY"
+            )
         cleaned_url = validate_router_docker_url(env_map.get("ROUTER_DOCKER_URL", ""))
         for profile in profiles:
             for var_name in REQUIRED_PROFILE_SECRETS.get(profile, ()):
                 val = env_map.get(var_name, "").strip()
-                if not val or (val.startswith("<") and val.endswith(">")):
+                if is_placeholder_secret(val):
                     raise RuntimeError(
                         f"Missing or placeholder secret for profile {profile!r}: {var_name}"
                     )

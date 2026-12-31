@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 import httpx
 from dotenv import load_dotenv
 
-from orchestrator.config import load_settings, parse_loopback_listen
+from orchestrator.config import is_placeholder_secret, load_settings, parse_loopback_listen
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -36,9 +36,11 @@ def check_router(
     settings_cfg = load_settings(settings_path)
     if env_file.is_file():
         load_dotenv(env_file, override=False)
-    router_key = os.environ.get("ROUTER_API_KEY")
-    if not router_key:
-        raise RuntimeError("Missing required secret environment variable: ROUTER_API_KEY")
+    router_key = os.environ.get("ROUTER_API_KEY", "").strip()
+    if is_placeholder_secret(router_key):
+        raise RuntimeError(
+            "Missing or placeholder required secret environment variable: ROUTER_API_KEY"
+        )
 
     owns_client = client is None
     http = client if client is not None else httpx.Client(timeout=10.0)
@@ -73,9 +75,15 @@ def check_router(
             primary_cfg = settings_cfg.endpoints["primary"]
             primary_url = _validate_loopback_url(primary_cfg.base_url.removesuffix("/v1"))
             primary_key = (
-                os.environ.get(primary_cfg.api_key_env) if primary_cfg.api_key_env else None
+                os.environ.get(primary_cfg.api_key_env, "").strip()
+                if primary_cfg.api_key_env
+                else ""
             )
-            headers = {"Authorization": f"Bearer {primary_key}"} if primary_key else {}
+            headers = (
+                {"Authorization": f"Bearer {primary_key}"}
+                if not is_placeholder_secret(primary_key)
+                else {}
+            )
             primary_resp = http.get(f"{primary_url}/v1/models", headers=headers)
             if primary_resp.status_code != 200:
                 raise RuntimeError(

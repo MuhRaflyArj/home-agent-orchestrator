@@ -148,6 +148,71 @@ class TestRouterCli:
         assert result.exit_code == 1
         assert "ROUTER_API_KEY" in result.output
 
+    @pytest.mark.parametrize("bad_key", ["<token_here>", "<>", "   \t  "])
+    def test_placeholder_or_whitespace_key(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        bad_key: str,
+    ) -> None:
+        """Refuses to start router when ROUTER_API_KEY is a placeholder or whitespace."""
+        monkeypatch.delenv("ROUTER_API_KEY", raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text(f"ROUTER_API_KEY={bad_key}\n", encoding="utf-8")
+        result = cli_runner.invoke(
+            app,
+            [
+                "router",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(env_file),
+            ],
+        )
+        assert result.exit_code == 1
+        assert "ROUTER_API_KEY" in result.output
+
+    def test_run_and_mcp_reject_placeholder_key(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Rejects placeholder ROUTER_API_KEY in hao run and hao mcp HTTP mode."""
+        monkeypatch.delenv("ROUTER_API_KEY", raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text("ROUTER_API_KEY=<token_here>\n", encoding="utf-8")
+        task_file = tmp_path / "task.yaml"
+        task_file.write_text("id: demo\ntitle: Demo\n", encoding="utf-8")
+
+        run_res = cli_runner.invoke(
+            app,
+            [
+                "run",
+                str(task_file),
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(env_file),
+            ],
+        )
+        assert run_res.exit_code == 1
+        assert "ROUTER_API_KEY" in run_res.output
+
+        mcp_res = cli_runner.invoke(
+            app,
+            [
+                "mcp",
+                "--transport",
+                "http",
+                "--env-file",
+                str(env_file),
+            ],
+        )
+        assert mcp_res.exit_code == 1
+        assert "ROUTER_API_KEY" in mcp_res.output
+
     def test_settings_port(
         self,
         cli_runner: CliRunner,

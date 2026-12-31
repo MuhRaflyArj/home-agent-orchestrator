@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from conftest import REPO_ROOT
 from orchestrator.config import (
     SettingsConfig,
+    is_placeholder_secret,
     load_settings,
     parse_loopback_listen,
     validate_settings,
@@ -225,6 +226,70 @@ class TestSettingsConfig:
 
         with pytest.raises(RuntimeError, match="SERVER_API_KEY"):
             validate_settings(REPO_ROOT / "settings.example.yaml", env_file=env_file)
+
+    def test_missing_primary_notes_hir_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Missing or empty PRIMARY_API_KEY error notes it should match HIR SERVER_API_KEY."""
+        for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text("ROUTER_API_KEY=router-real\nPRIMARY_API_KEY=   \n", encoding="utf-8")
+
+        with pytest.raises(RuntimeError, match="Missing.*PRIMARY_API_KEY.*SERVER_API_KEY"):
+            validate_settings(REPO_ROOT / "settings.example.yaml", env_file=env_file)
+
+    def test_empty_angle_placeholder_rejected(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Rejects an empty <> placeholder for required secrets."""
+        for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text("ROUTER_API_KEY=<>\nPRIMARY_API_KEY=primary-real\n", encoding="utf-8")
+
+        with pytest.raises(RuntimeError, match="Placeholder.*ROUTER_API_KEY"):
+            validate_settings(REPO_ROOT / "settings.example.yaml", env_file=env_file)
+
+    def test_active_openrouter_requires_real_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Requires a non-placeholder OPENROUTER_API_KEY when a profile uses openrouter."""
+        for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        settings_file = tmp_path / "settings.yaml"
+        raw = yaml.safe_load((REPO_ROOT / "settings.example.yaml").read_text(encoding="utf-8"))
+        raw["profiles"]["cloud"] = {"endpoint": "openrouter", "model": "vendor/model"}
+        settings_file.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "ROUTER_API_KEY=router-real\nPRIMARY_API_KEY=primary-real\n", encoding="utf-8"
+        )
+        with pytest.raises(RuntimeError, match="Missing.*OPENROUTER_API_KEY"):
+            validate_settings(settings_file, env_file=env_file)
+
+        monkeypatch.setenv("OPENROUTER_API_KEY", "<token_here>")
+        with pytest.raises(RuntimeError, match="Placeholder.*OPENROUTER_API_KEY"):
+            validate_settings(settings_file, env_file=env_file)
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("", True),
+            ("   \t  ", True),
+            ("<>", True),
+            (" <> ", True),
+            ("<token_here>", True),
+            ("  <secret_here>  ", True),
+            ("real-secret", False),
+            ("<not-closed", False),
+            ("a<b>c", False),
+        ],
+    )
+    def test_is_placeholder_secret(self, value: str, expected: bool) -> None:
+        """Classifies empty, whitespace-only, and angle-bracket placeholders accurately."""
+        assert is_placeholder_secret(value) is expected
 
     def test_allow_missing_reports_placeholders(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -12,7 +12,12 @@ import uvicorn
 from dotenv import load_dotenv
 
 from orchestrator.clients import sync_client_configs
-from orchestrator.config import load_settings, parse_loopback_listen, validate_settings
+from orchestrator.config import (
+    is_placeholder_secret,
+    load_settings,
+    parse_loopback_listen,
+    validate_settings,
+)
 from orchestrator.mcp_server import McpServer, create_mcp_app
 from orchestrator.queue import JobStatus, JobStore, load_task_spec
 from orchestrator.runner import execute_job
@@ -114,9 +119,11 @@ def run_router(
         raise typer.Exit(code=1) from exc
 
     _load_env(env_file)
-    if not os.environ.get("ROUTER_API_KEY"):
+    router_key = os.environ.get("ROUTER_API_KEY", "").strip()
+    if is_placeholder_secret(router_key):
         typer.echo(
-            "[hao] ERROR: Missing required secret environment variable: ROUTER_API_KEY",
+            "[hao] ERROR: Missing or placeholder required secret environment variable: "
+            "ROUTER_API_KEY",
             err=True,
         )
         raise typer.Exit(code=1)
@@ -168,9 +175,10 @@ def run_task(
 
     _load_env(env_file)
     router_key = os.environ.get("ROUTER_API_KEY", "").strip()
-    if not router_key:
+    if is_placeholder_secret(router_key):
         typer.echo(
-            "[hao] ERROR: Missing required secret environment variable: ROUTER_API_KEY",
+            "[hao] ERROR: Missing or placeholder required secret environment variable: "
+            "ROUTER_API_KEY",
             err=True,
         )
         raise typer.Exit(code=1)
@@ -308,9 +316,10 @@ def mcp_cmd(
         raise typer.Exit(code=1) from exc
 
     _load_env(env_file)
-    if not os.environ.get("ROUTER_API_KEY", "").strip():
+    if is_placeholder_secret(os.environ.get("ROUTER_API_KEY", "")):
         typer.echo(
-            "[hao] ERROR: Missing required secret environment variable: ROUTER_API_KEY",
+            "[hao] ERROR: Missing or placeholder required secret environment variable: "
+            "ROUTER_API_KEY",
             err=True,
         )
         raise typer.Exit(code=1)

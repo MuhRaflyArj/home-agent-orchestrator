@@ -21,7 +21,7 @@ from orchestrator.comfyui import (
     list_workflows,
     load_workflow,
 )
-from orchestrator.config import parse_loopback_listen
+from orchestrator.config import is_placeholder_secret, parse_loopback_listen
 from orchestrator.queue import JobStatus, JobStore, load_task_spec
 
 _MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -169,8 +169,10 @@ class McpServer:
     ) -> dict[str, Any]:
         base_url = _validate_loopback_http_url(self.remotion_url)
         token = os.environ.get("ROUTER_API_KEY", "").strip()
-        if not token:
-            raise ValueError("Missing required secret environment variable: ROUTER_API_KEY")
+        if is_placeholder_secret(token):
+            raise ValueError(
+                "Missing or placeholder required secret environment variable: ROUTER_API_KEY"
+            )
         headers = {"Authorization": f"Bearer {token}"}
         owns_client = self.http_client is None
         client = self.http_client if self.http_client is not None else httpx.Client(timeout=30.0)
@@ -324,9 +326,10 @@ class McpServer:
                 )
                 base_router = _validate_loopback_http_url(self.router_url)
                 token = os.environ.get("ROUTER_API_KEY", "").strip()
-                if not token:
+                if is_placeholder_secret(token):
                     return _text_result(
-                        "Missing required secret environment variable: ROUTER_API_KEY",
+                        "Missing or placeholder required secret environment variable: "
+                        "ROUTER_API_KEY",
                         is_error=True,
                     )
                 client = ComfyUIClient(
@@ -434,7 +437,7 @@ def create_mcp_app(store: JobStore) -> FastAPI:
 
     def require_auth(request: Request) -> None:
         expected = os.environ.get("ROUTER_API_KEY", "").strip()
-        if not expected:
+        if is_placeholder_secret(expected):
             raise HTTPException(status_code=503, detail="ROUTER_API_KEY is not configured")
         auth_header = request.headers.get("authorization", "")
         scheme, sep, token = auth_header.partition(" ")

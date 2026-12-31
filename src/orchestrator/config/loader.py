@@ -12,11 +12,16 @@ from dotenv import load_dotenv
 from orchestrator.config.models import SettingsConfig
 
 # Example values from .env.example, e.g. <token_here> or <secret_here>.
-_PLACEHOLDER_RE = re.compile(r"^<[^<>]+>$")
+_PLACEHOLDER_RE = re.compile(r"^<[^<>]*>$")
 
 
-def _is_placeholder(value: str) -> bool:
-    return bool(_PLACEHOLDER_RE.match(value.strip()))
+def is_placeholder_secret(value: str) -> bool:
+    """Return True if a secret value is empty, whitespace-only, or an example placeholder."""
+    stripped = value.strip()
+    return not stripped or bool(_PLACEHOLDER_RE.match(stripped))
+
+
+_is_placeholder = is_placeholder_secret
 
 
 def load_settings(path: Path) -> SettingsConfig:
@@ -70,22 +75,24 @@ def validate_settings(
         ):
             required_vars.append(endpoint.api_key_env)
 
+    values: dict[str, str] = {}
     problems: list[str] = []
     for var in required_vars:
         value = os.environ.get(var, "").strip()
-        if not value or _is_placeholder(value):
+        values[var] = value
+        if is_placeholder_secret(value):
             problems.append(var)
     if problems and not allow_missing_secrets:
         first = problems[0]
-        if os.environ.get(first, "").strip() and _is_placeholder(os.environ[first]):
+        if values[first]:
             message = (
                 f"Placeholder value for required secret environment variable: {first}; "
                 "replace the example placeholder with a real value"
             )
-            if first == "PRIMARY_API_KEY":
-                message += "; PRIMARY_API_KEY should match home-inference-rig (HIR) SERVER_API_KEY"
         else:
             message = f"Missing required secret environment variable: {first}"
+        if first == "PRIMARY_API_KEY":
+            message += "; PRIMARY_API_KEY should match home-inference-rig (HIR) SERVER_API_KEY"
         raise RuntimeError(message)
 
     return settings, problems
