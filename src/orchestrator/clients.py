@@ -327,9 +327,11 @@ def _hermes_dry_run_preview(data: dict[str, Any]) -> str:
 def _opencode_dry_run_preview(data: dict[str, Any]) -> str:
     """Render only HAO-managed OpenCode sections, omitting existing user settings."""
     preview: dict[str, Any] = {}
-    for key in ("$schema", "model", "small_model"):
+    for key in ("$schema", "model"):
         if key in data:
             preview[key] = data[key]
+    if data.get("small_model") == "hao/chat-default":
+        preview["small_model"] = data["small_model"]
     providers = data.get("provider")
     if isinstance(providers, dict) and "hao" in providers:
         preview["provider"] = {"hao": providers["hao"]}

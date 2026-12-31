@@ -258,15 +258,48 @@ class TestSyncClientConfigs:
             dry_run=True,
         )
         joined = "\n".join(r.preview for r in results)
+        opencode_preview = next(r.preview for r in results if r.client == "opencode")
         assert "dummy-opencode-key" not in joined
         assert "dummy-hermes-secret" not in joined
         assert "super-secret" not in joined
         assert "theme: dark" not in joined
         assert '"other"' not in joined
+        assert '"custom"' not in joined
+        assert "custom" not in opencode_preview
+        assert "http://127.0.0.1:9000/mcp" not in joined
         assert "hao/code-worker" in joined
         assert "http://127.0.0.1:4000/v1" in joined
         assert not (hermes_dir / ".env").exists()
         assert not obsidian_path.exists()
+
+    def test_dry_run_hides_unmanaged_small_model(self, tmp_path: Path) -> None:
+        """Omits unmanaged small_model from OpenCode dry-run preview while preserving on write."""
+        settings = _make_settings(clients={"opencode": True}, include_code_worker=False)
+        opencode_path = tmp_path / "opencode.json"
+        original = json.dumps({"small_model": "other-provider/my-small"}) + "\n"
+        opencode_path.write_text(original, encoding="utf-8")
+
+        dry_results = sync_client_configs(
+            settings,
+            opencode_path=opencode_path,
+            dry_run=True,
+        )
+        assert len(dry_results) == 1
+        assert dry_results[0].status == "dry-run"
+        assert "other-provider/my-small" not in dry_results[0].preview
+        assert "small_model" not in dry_results[0].preview
+        assert "hao/chat-default" in dry_results[0].preview
+        assert opencode_path.read_text(encoding="utf-8") == original
+
+        write_results = sync_client_configs(
+            settings,
+            opencode_path=opencode_path,
+            dry_run=False,
+        )
+        assert len(write_results) == 1
+        assert write_results[0].status == "written"
+        written = json.loads(opencode_path.read_text(encoding="utf-8"))
+        assert written["small_model"] == "other-provider/my-small"
 
     def test_missing_or_placeholder_key(self, tmp_path: Path) -> None:
         """Rejects missing or placeholder ROUTER_API_KEY when writing Hermes .env."""

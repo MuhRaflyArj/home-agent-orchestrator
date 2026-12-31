@@ -231,10 +231,10 @@ class TestSyncConfigsCli:
         env_file.write_text("", encoding="utf-8")
         hermes_dir = tmp_path / "hermes"
         opencode_path = tmp_path / "opencode.json"
-        opencode_path.write_text(
-            '{"provider": {"other": {"options": {"apiKey": "dummy-opencode-key"}}}}\n',
-            encoding="utf-8",
+        original_opencode = (
+            '{"provider": {"other": {"options": {"apiKey": "dummy-opencode-key"}}}}\n'
         )
+        opencode_path.write_text(original_opencode, encoding="utf-8")
         obsidian_path = tmp_path / "obsidian.json"
 
         result = cli_runner.invoke(
@@ -258,6 +258,7 @@ class TestSyncConfigsCli:
         assert "[dry-run] opencode:" in result.output
         assert "dummy-opencode-key" not in result.output
         assert "hao/" in result.output
+        assert opencode_path.read_text(encoding="utf-8") == original_opencode
 
     def test_write_and_unknown(self, cli_runner: CliRunner, tmp_path: Path) -> None:
         """Writes client configs to custom paths and rejects unknown --client values."""
