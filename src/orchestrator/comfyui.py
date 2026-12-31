@@ -210,16 +210,28 @@ def _history_failure(entry: dict[str, Any], prompt_id: str) -> str | None:
     messages = status.get("messages")
     if isinstance(messages, list):
         for message in messages:
-            if not isinstance(message, dict):
+            if not isinstance(message, (list, tuple)) or len(message) < 2:
                 continue
-            if message.get("type") not in ("execution_error", "execution_interrupted"):
+            event_type, data = message[0], message[1]
+            if event_type not in ("execution_error", "execution_interrupted"):
                 continue
-            data = message.get("data")
             if isinstance(data, dict):
                 detail = data.get("exception_message") or data.get("message")
                 if isinstance(detail, str) and detail:
                     return f"ComfyUI execution failed for {prompt_id}: {detail}"
-            return f"ComfyUI execution failed for {prompt_id}"
+                node_parts = [
+                    f"{key}={data[key]}"
+                    for key in ("node_id", "node_type")
+                    if not isinstance(data.get(key), bool)
+                    and isinstance(data.get(key), (str, int))
+                    and str(data[key])
+                ]
+                if node_parts:
+                    return (
+                        f"ComfyUI execution failed for {prompt_id} "
+                        f"({event_type}: {', '.join(node_parts)})"
+                    )
+            return f"ComfyUI execution failed for {prompt_id} ({event_type})"
     status_str = status.get("status_str")
     if isinstance(status_str, str) and status_str.lower() in {
         "error",

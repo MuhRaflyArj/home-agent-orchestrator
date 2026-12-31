@@ -45,7 +45,10 @@ const failure = {
   status: {
     status_str: "error",
     messages: [
-      { type: "execution_error", data: { exception_message: "node 9 exploded" } },
+      [
+        "execution_error",
+        { exception_message: "node 9 exploded", node_id: "9", node_type: "SaveImage" },
+      ],
     ],
   },
 };
@@ -76,5 +79,75 @@ describe("generateComfyuiImage", () => {
       /node 9 exploded/,
     );
     assert.deepEqual(log, ["history"]);
+  });
+
+  it("includes event type and node context when execution_interrupted lacks a message", async () => {
+    const log: string[] = [];
+    await assert.rejects(
+      () =>
+        run(
+          {
+            p1: {
+              outputs: {},
+              status: {
+                status_str: "error",
+                messages: [
+                  ["execution_interrupted", { node_id: "5", node_type: "KSampler" }],
+                ],
+              },
+            },
+          },
+          log,
+        ),
+      /execution_interrupted: node_id=5, node_type=KSampler/,
+    );
+    assert.deepEqual(log, ["history"]);
+  });
+
+  it("ignores malformed or null entries in status.messages without throwing TypeError", async () => {
+    const okLog: string[] = [];
+    await run(
+      {
+        p1: {
+          outputs: { "9": { images: [{ filename: "ok.png", subfolder: "", type: "output" }] } },
+          status: {
+            status_str: "success",
+            messages: [
+              null,
+              "bad",
+              42,
+              { type: "execution_error", data: { exception_message: "old format" } },
+              ["only_one"],
+              ["execution_start", { prompt_id: "p1" }],
+            ],
+          },
+        },
+      },
+      okLog,
+    );
+    assert.deepEqual(okLog, ["history", "view"]);
+
+    const failLog: string[] = [];
+    await assert.rejects(
+      () =>
+        run(
+          {
+            p1: {
+              outputs: {},
+              status: {
+                status_str: "error",
+                messages: [
+                  null,
+                  "noise",
+                  ["execution_error", { exception_message: "real boom" }],
+                ],
+              },
+            },
+          },
+          failLog,
+        ),
+      /real boom/,
+    );
+    assert.deepEqual(failLog, ["history"]);
   });
 });

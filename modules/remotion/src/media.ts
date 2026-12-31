@@ -139,7 +139,7 @@ interface ComfyHistoryEntry {
   >;
   status?: {
     status_str?: string;
-    messages?: Array<{ type?: string; data?: Record<string, unknown> }>;
+    messages?: unknown[];
   };
 }
 
@@ -147,20 +147,42 @@ function comfyExecutionFailure(
   entry: ComfyHistoryEntry | undefined,
   promptId: string,
 ): string | null {
-  const messages = entry?.status?.messages;
+  const status = entry?.status;
+  if (!status || typeof status !== "object") {
+    return null;
+  }
+  const messages = status.messages;
   if (Array.isArray(messages)) {
     for (const message of messages) {
-      if (message.type !== "execution_error" && message.type !== "execution_interrupted") {
+      if (!Array.isArray(message) || message.length < 2) {
         continue;
       }
-      const detail = message.data?.exception_message ?? message.data?.message;
-      if (typeof detail === "string" && detail) {
-        return `ComfyUI execution failed for ${promptId}: ${detail}`;
+      const eventType: unknown = message[0];
+      const rawData: unknown = message[1];
+      if (eventType !== "execution_error" && eventType !== "execution_interrupted") {
+        continue;
       }
-      return `ComfyUI execution failed for ${promptId}`;
+      if (rawData && typeof rawData === "object" && !Array.isArray(rawData)) {
+        const data = rawData as Record<string, unknown>;
+        const detail = data.exception_message ?? data.message;
+        if (typeof detail === "string" && detail) {
+          return `ComfyUI execution failed for ${promptId}: ${detail}`;
+        }
+        const nodeParts: string[] = [];
+        for (const key of ["node_id", "node_type"] as const) {
+          const val = data[key];
+          if ((typeof val === "string" || typeof val === "number") && String(val)) {
+            nodeParts.push(`${key}=${String(val)}`);
+          }
+        }
+        if (nodeParts.length > 0) {
+          return `ComfyUI execution failed for ${promptId} (${eventType}: ${nodeParts.join(", ")})`;
+        }
+      }
+      return `ComfyUI execution failed for ${promptId} (${eventType})`;
     }
   }
-  const statusStr = entry?.status?.status_str;
+  const statusStr = status.status_str;
   if (
     typeof statusStr === "string" &&
     ["error", "failed", "cancelled", "canceled", "interrupted"].includes(statusStr.toLowerCase())
