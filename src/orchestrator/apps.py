@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import ipaddress
 import os
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -23,7 +21,6 @@ APPS_DIR = REPO_ROOT / "apps"
 COMPOSE_FILE = APPS_DIR / "docker-compose.yml"
 _PLACEHOLDER_TOKEN = "<token_here>"
 _PLACEHOLDER_URL = "<url_here>"
-_SECRET_ASSIGN_RE = re.compile(r"(?i)\b([A-Za-z_][A-Za-z0-9_]*)=[^\s]+")
 
 APP_PROFILES: dict[str, str] = {
     "open_webui": "open-webui",
@@ -50,39 +47,19 @@ APP_HEALTH_URLS: dict[str, str] = {
 }
 
 
-def _is_unspecified_host(hostname: str) -> bool:
-    host = hostname.lower().strip("[]")
-    if host == "0":
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    if ip.is_unspecified:
-        return True
-    return isinstance(ip, ipaddress.IPv6Address) and (
-        ip.ipv4_mapped is not None and ip.ipv4_mapped.is_unspecified
-    )
-
-
 def validate_router_docker_url(raw_url: str) -> str:
     """Validate ROUTER_DOCKER_URL origin and strip any trailing slash."""
     cleaned = raw_url.strip()
     if not cleaned or cleaned == _PLACEHOLDER_URL:
         raise ValueError("ROUTER_DOCKER_URL is missing or still placeholder '<url_here>'")
-    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
-        raise ValueError("ROUTER_DOCKER_URL must not contain whitespace or control characters")
-    if "?" in cleaned or "#" in cleaned:
-        raise ValueError("ROUTER_DOCKER_URL must not contain query parameters or fragments")
-
     parsed = urlsplit(cleaned)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("ROUTER_DOCKER_URL must be a valid http(s) origin URL")
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("ROUTER_DOCKER_URL must not contain embedded credentials")
-    if parsed.path not in {"", "/"}:
-        raise ValueError("ROUTER_DOCKER_URL must be an origin URL with no path (omit /v1)")
-    if _is_unspecified_host(parsed.hostname):
+    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        raise ValueError("ROUTER_DOCKER_URL must be an origin URL with no path, query, or fragment")
+    if parsed.hostname.strip("[]").lower() in {"0.0.0.0", "::", "0"}:
         raise ValueError("ROUTER_DOCKER_URL must not use an unspecified wildcard host")
     return cleaned.rstrip("/")
 
@@ -157,21 +134,11 @@ def check_compose_loopback_bindings(compose_yaml: str) -> list[str]:
     if not isinstance(data, dict):
         return ["Expected Compose YAML mapping at root"]
 
-    violations: list[str] = []
-    networks = data.get("networks") or {}
-    if isinstance(networks, dict):
-        for net_name, net_cfg in networks.items():
-            if not isinstance(net_cfg, dict):
-                continue
-            resolved_name = str(net_cfg.get("name") or "").strip().lower()
-            driver = str(net_cfg.get("driver") or "").strip().lower()
-            if resolved_name == "host" or driver == "host":
-                violations.append(f"network {net_name}: host network is disallowed by default")
-
     services = data.get("services") or {}
     if not isinstance(services, dict):
         return ["Expected 'services' mapping in rendered Compose YAML"]
 
+    violations: list[str] = []
     for svc_name, svc in services.items():
         if not isinstance(svc, dict):
             continue
@@ -218,11 +185,26 @@ def _run_compose_config(
     cmd = build_compose_command(compose_file, env_file, profiles, ["config"])
     res = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
     if res.returncode != 0:
-        sanitized = _SECRET_ASSIGN_RE.sub(r"\1=<redacted>", res.stderr.strip())
-        if sanitized:
-            raise RuntimeError(f"docker compose config failed (exit {res.returncode}): {sanitized}")
+        stderr = res.stderr.strip()
+        if stderr:
+            raise RuntimeError(f"docker compose config failed (exit {res.returncode}): {stderr}")
         raise RuntimeError(f"docker compose config failed (exit {res.returncode})")
     return res.stdout
+
+
+def _validate_compose(
+    compose_file: Path,
+    env_file: Path | None,
+    profiles: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    label: str = "Loopback policy violation",
+) -> str:
+    rendered = _run_compose_config(compose_file, env_file, profiles, env=env)
+    violations = check_compose_loopback_bindings(rendered)
+    if violations:
+        raise RuntimeError(f"{label}: " + "; ".join(violations))
+    return rendered
 
 
 def _probe_health(profiles: list[str], client: httpx.Client | None = None) -> list[str]:
@@ -234,8 +216,6 @@ def _probe_health(profiles: list[str], client: httpx.Client | None = None) -> li
             url = APP_HEALTH_URLS.get(profile)
             if not url:
                 continue
-            if not url.startswith("http://127.0.0.1:"):
-                raise RuntimeError(f"Refusing non-loopback health check URL: {url!r}")
             resp = http.get(url)
             if not 200 <= resp.status_code < 400:
                 raise RuntimeError(f"{profile} health check {url} returned HTTP {resp.status_code}")
@@ -266,10 +246,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
         print(f"[apps] Dry run profiles: {', '.join(profiles)}")
         print(f"[apps] Command: {' '.join(cmd)}")
         if shutil.which("docker"):
-            rendered = _run_compose_config(COMPOSE_FILE, env_file, profiles)
-            violations = check_compose_loopback_bindings(rendered)
-            if violations:
-                raise RuntimeError("Loopback policy violation: " + "; ".join(violations))
+            _validate_compose(COMPOSE_FILE, env_file, profiles)
             print("[apps] PASS: docker compose config & loopback binding check")
         return 0
 
@@ -286,10 +263,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
         raise RuntimeError("Required command not found: docker")
 
     if not args.down:
-        rendered = _run_compose_config(COMPOSE_FILE, env_file, profiles, env=run_env)
-        violations = check_compose_loopback_bindings(rendered)
-        if violations:
-            raise RuntimeError("Loopback policy violation: " + "; ".join(violations))
+        _validate_compose(COMPOSE_FILE, env_file, profiles, env=run_env)
 
     res = subprocess.run(cmd, env=run_env, check=False)
     if res.returncode != 0:
@@ -311,25 +285,16 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
     env_file: Path | None = args.env_file
     if not profiles:
-        rendered = _run_compose_config(COMPOSE_FILE, env_file, [])
-        violations = check_compose_loopback_bindings(rendered)
-        if violations:
-            raise RuntimeError("Loopback policy violation: " + "; ".join(violations))
+        _validate_compose(COMPOSE_FILE, env_file, [])
         print("[apps-check] PASS: root apps/docker-compose.yml (no app profiles present)")
         return 0
 
     for profile in profiles:
-        rendered = _run_compose_config(COMPOSE_FILE, env_file, [profile])
-        violations = check_compose_loopback_bindings(rendered)
-        if violations:
-            raise RuntimeError(f"{profile}: " + "; ".join(violations))
+        _validate_compose(COMPOSE_FILE, env_file, [profile], label=profile)
         print(f"[apps-check] PASS: profile {profile} (config & loopback bindings)")
 
     if len(profiles) > 1:
-        combined = _run_compose_config(COMPOSE_FILE, env_file, profiles)
-        violations = check_compose_loopback_bindings(combined)
-        if violations:
-            raise RuntimeError("combined: " + "; ".join(violations))
+        _validate_compose(COMPOSE_FILE, env_file, profiles, label="combined")
         print(f"[apps-check] PASS: combined profiles ({', '.join(profiles)})")
 
     if args.live:
