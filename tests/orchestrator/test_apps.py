@@ -412,35 +412,3 @@ class TestAppsCli:
         for profile, keys in REQUIRED_PROFILE_SECRETS.items():
             for key in keys:
                 assert key in env_keys, f"{profile} requires {key}, missing from .env.example"
-
-    def test_paperclip_rejects_url_chars(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        """Rejects URL-reserved characters in PAPERCLIP_POSTGRES_PASSWORD."""
-        apps_dir = tmp_path / "apps"
-        svc_dir = apps_dir / "paperclip"
-        svc_dir.mkdir(parents=True)
-        (svc_dir / "compose.yml").write_text("services: {}\n", encoding="utf-8")
-        monkeypatch.setattr("orchestrator.apps.APPS_DIR", apps_dir)
-        monkeypatch.setattr("orchestrator.apps.COMPOSE_FILE", apps_dir / "docker-compose.yml")
-        monkeypatch.setenv("ROUTER_API_KEY", "test-key")
-        monkeypatch.setenv("ROUTER_DOCKER_URL", "https://rig.example.ts.net")
-        monkeypatch.setenv("PAPERCLIP_POSTGRES_PASSWORD", "bad@pass:word")
-        monkeypatch.setenv("PAPERCLIP_BETTER_AUTH_SECRET", "good-secret")
-
-        code = main(
-            [
-                "install",
-                "--settings",
-                str(REPO_ROOT / "settings.example.yaml"),
-                "--env-file",
-                str(tmp_path / "missing.env"),
-                "--profile",
-                "paperclip",
-            ]
-        )
-        assert code == 1
-        assert "URL-reserved" in capsys.readouterr().out

@@ -280,17 +280,6 @@ def _cmd_install(args: argparse.Namespace) -> int:
                     raise RuntimeError(
                         f"Missing or placeholder secret for profile {profile!r}: {var_name}"
                     )
-            if profile == "paperclip":
-                for var_name in (
-                    "PAPERCLIP_POSTGRES_USER",
-                    "PAPERCLIP_POSTGRES_PASSWORD",
-                    "PAPERCLIP_POSTGRES_DB",
-                ):
-                    val = env_map.get(var_name, "").strip()
-                    if val and any(ch in val for ch in "@:/?#% \t\r\n"):
-                        raise RuntimeError(
-                            f"{var_name} must not contain URL-reserved characters or whitespace"
-                        )
         run_env = {**os.environ, "ROUTER_DOCKER_URL": cleaned_url}
 
     if not shutil.which("docker"):

@@ -17,6 +17,6 @@ Visual LLM workflow and agent app builder backed by isolated PostgreSQL and Redi
 4. Install the OpenAI-API-compatible model plugin and point it at `<ROUTER_DOCKER_URL>/v1` with `ROUTER_API_KEY` for `chat-default`, `embeddings`, `rerank`, `tts`, `stt`, and `image`.
 5. Add Firecrawl as a tool using `http://firecrawl-api:3002` when `--profile firecrawl` is running.
 
-## Security & Egress Note
+## Security Note
 
-No separate Squid SSRF proxy is bundled in this profile. Because `dify-api`, `dify-worker`, and `dify-plugin-daemon` attach to `hao-apps`, restrict host egress via firewall rules against RFC1918 LAN ranges, link-local metadata (`169.254.169.254`), and tailnet ranges (`100.64.0.0/10`) except your configured `ROUTER_DOCKER_URL` host:port.
+No separate Squid SSRF proxy is bundled in this profile; keep Dify bound to loopback.
