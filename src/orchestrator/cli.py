@@ -57,10 +57,12 @@ def _open_store(db: Path, jobs_dir: Path) -> JobStore:
     return JobStore(db, jobs_dir)
 
 
-def _mcp_service_urls(settings: Path) -> tuple[str, str]:
-    """Return (router_url, remotion_url) from settings, or loopback defaults if absent."""
-    if not settings.is_file():
-        return "http://127.0.0.1:4000", "http://127.0.0.1:3001"
+def _mcp_service_urls(settings: Path | None) -> tuple[str, str]:
+    """Return (router_url, remotion_url) from settings, or defaults when omitted and absent."""
+    if settings is None:
+        settings = Path("settings.yaml")
+        if not settings.is_file():
+            return "http://127.0.0.1:4000", "http://127.0.0.1:3001"
     cfg = load_settings(settings)
     router_host, router_port = parse_loopback_listen(cfg.router.listen)
     remotion_host, remotion_port = parse_loopback_listen(cfg.modules.remotion.listen)
@@ -300,10 +302,31 @@ def mcp_cmd(
     ] = 4001,
     db: DbOption = Path("jobs/hao.db"),
     jobs_dir: JobsDirOption = Path("jobs"),
-    settings: SettingsOption = Path("settings.yaml"),
+    settings: Annotated[
+        Path | None,
+        typer.Option(
+            "--settings",
+            help="Path to settings.yaml (uses settings.yaml if present, else loopback defaults).",
+        ),
+    ] = None,
     env_file: EnvFileOption = Path(".env"),
 ) -> None:
     """Run the unified orchestration MCP server over stdio or loopback HTTP."""
+    if transport not in {"stdio", "http"}:
+        typer.echo(
+            f"[hao] ERROR: Unsupported transport {transport!r} (use stdio or http)", err=True
+        )
+        raise typer.Exit(code=1)
+
+    listen_host = ""
+    listen_port = 0
+    if transport == "http":
+        try:
+            listen_host, listen_port = parse_loopback_listen(f"{host}:{port}")
+        except ValueError as exc:
+            typer.echo(f"[hao] ERROR: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+
     _load_env(env_file)
     try:
         router_url, remotion_url = _mcp_service_urls(settings)
@@ -315,18 +338,6 @@ def mcp_cmd(
         store = _open_store(db, jobs_dir)
         McpServer(store, remotion_url=remotion_url, router_url=router_url).run_stdio()
         return
-
-    if transport != "http":
-        typer.echo(
-            f"[hao] ERROR: Unsupported transport {transport!r} (use stdio or http)", err=True
-        )
-        raise typer.Exit(code=1)
-
-    try:
-        listen_host, listen_port = parse_loopback_listen(f"{host}:{port}")
-    except ValueError as exc:
-        typer.echo(f"[hao] ERROR: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
 
     if not os.environ.get("ROUTER_API_KEY", "").strip():
         typer.echo(
