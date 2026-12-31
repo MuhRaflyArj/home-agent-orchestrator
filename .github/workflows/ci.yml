@@ -68,6 +68,9 @@ jobs:
       - name: Validate ComfyUI manifest and workflows
         run: ./scripts/checks/comfyui.sh
 
+      - name: Run unified static healthcheck
+        run: ./scripts/checks/healthcheck.sh --settings settings.example.yaml
+
       - name: Guard against tracked secrets or private files
         run: |
           bad="$(git ls-files '.env' '**/.env' '*.env.local' '**/*.env.local' 'settings.yaml' '**/settings.yaml' 'AGENTS.md' 'agents/')"
@@ -95,8 +98,5 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Run unit tests
-        run: npm test
+      - name: Run Remotion check script
+        run: ../../scripts/checks/remotion.sh
