@@ -1,0 +1,6 @@
+name: home-agent-orchestrator
+
+networks:
+  hao-apps:
+    name: hao-apps
+    driver: bridge
