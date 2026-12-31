@@ -85,6 +85,12 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
 10. Built-in `sd-server` Image Studio UI (served by the loopback Model Router):
     - Open `http://127.0.0.1:4000/sd` (offline single-page UI, deferred LoRA selection).
     - JSON-only Bearer-authenticated endpoints (no URL query params): `POST /v1/images/models`, `POST /v1/images/loras`, `POST /v1/images/txt2img`, `POST /v1/images/img2img` (scoped strictly to `kind: "image"` profiles in `settings.yaml`).
+11. Install and verify the isolated Node 22 Remotion workspace (optional, see `modules/remotion/README.md`):
+    ```bash
+    ./scripts/install/remotion.sh
+    npm --prefix modules/remotion run typecheck
+    npm --prefix modules/remotion test
+    ```
 
 ## Verification Gate
 
