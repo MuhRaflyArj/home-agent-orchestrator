@@ -22,7 +22,7 @@ from orchestrator.comfyui import (
     load_workflow,
 )
 from orchestrator.config import parse_loopback_listen
-from orchestrator.queue import JobStatus, JobStore, load_task_spec
+from orchestrator.queue import JobStatus, JobStore, load_task_spec, read_task_prompt
 
 _MCP_PROTOCOL_VERSION = "2024-11-05"
 _JOB_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
@@ -192,9 +192,11 @@ class McpServer:
             if name == "enqueue_task":
                 task_file = Path(str(arguments["task_file"]))
                 job_id_raw = arguments.get("job_id")
+                task = load_task_spec(task_file)
                 job = self.store.enqueue(
-                    load_task_spec(task_file),
+                    task,
                     job_id=str(job_id_raw) if job_id_raw is not None else None,
+                    prompt=read_task_prompt(task_file, task),
                 )
                 return _text_result({"job_id": job.job_id, "status": job.status})
 

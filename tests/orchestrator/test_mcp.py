@@ -173,6 +173,31 @@ class TestMcpProtocol:
         )
         assert report is not None and "# Done" in report["result"]["content"][0]["text"]
 
+    def test_enqueue_persists_prompt(self, tmp_path: Path) -> None:
+        """Persists prompt_file content and rejects prompt_file traversal in MCP enqueue_task."""
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        server = McpServer(store)
+        task_dir = tmp_path / "task"
+        task_dir.mkdir()
+        task_file = task_dir / "task.yaml"
+        task_file.write_text("id: demo\ntitle: Demo\n", encoding="utf-8")
+        (task_dir / "prompt.md").write_text("mcp prompt body\n", encoding="utf-8")
+
+        ok = server.call_tool("enqueue_task", {"task_file": str(task_file), "job_id": "jmcp"})
+        assert ok["isError"] is False
+        reopened = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        _, prompt = reopened.runnable_input("jmcp")
+        assert prompt == "mcp prompt body\n"
+
+        esc_file = task_dir / "escape.yaml"
+        esc_file.write_text(
+            "id: esc\ntitle: Esc\nprompt_file: ../secret.txt\n",
+            encoding="utf-8",
+        )
+        bad = server.call_tool("enqueue_task", {"task_file": str(esc_file), "job_id": "jesc"})
+        assert bad["isError"] is True
+        assert "escapes task directory" in bad["content"][0]["text"]
+
     def test_stdio_loop(self, tmp_path: Path) -> None:
         """Handles newline-delimited JSON-RPC messages and skips notifications."""
         server = McpServer(JobStore(tmp_path / "hao.db", tmp_path / "jobs"))

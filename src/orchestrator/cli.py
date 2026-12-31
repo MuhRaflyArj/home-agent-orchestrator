@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 from orchestrator.clients import sync_client_configs
 from orchestrator.config import load_settings, parse_loopback_listen, validate_settings
 from orchestrator.mcp_server import McpServer, create_mcp_app
-from orchestrator.queue import JobStatus, JobStore, TaskSpec, load_task_spec
+from orchestrator.queue import JobStatus, JobStore, load_task_spec, read_task_prompt
 from orchestrator.runner import execute_job
 from router.app import create_app
 
@@ -57,12 +57,8 @@ def _open_store(db: Path, jobs_dir: Path) -> JobStore:
     return JobStore(db, jobs_dir)
 
 
-def _read_prompt(task_file: Path, task: TaskSpec) -> str:
-    task_root = task_file.parent.resolve()
-    prompt_path = (task_root / task.prompt_file).resolve()
-    if not prompt_path.is_relative_to(task_root):
-        raise ValueError(f"prompt_file escapes task directory: {task.prompt_file!r}")
-    return prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else task.title
+def _looks_like_task_path(target: str) -> bool:
+    return target.lower().endswith((".yaml", ".yml")) or "/" in target or "\\" in target
 
 
 @config_app.command("check")
@@ -144,8 +140,9 @@ def enqueue_task(
     """Enqueue a task.yaml into the SQLite WAL DAG queue."""
     try:
         task = load_task_spec(task_file)
+        prompt = read_task_prompt(task_file, task)
         store = _open_store(db, jobs_dir)
-        job = store.enqueue(task, job_id=job_id, prompt=_read_prompt(task_file, task))
+        job = store.enqueue(task, job_id=job_id, prompt=prompt)
     except (FileNotFoundError, ValueError) as exc:
         typer.echo(f"[hao] ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -167,7 +164,9 @@ def run_task(
         task_file = Path(target)
         if task_file.is_file():
             task = load_task_spec(task_file)
-            prompt = _read_prompt(task_file, task)
+            prompt = read_task_prompt(task_file, task)
+        elif _looks_like_task_path(target):
+            raise FileNotFoundError(f"YAML file not found: {task_file}")
         else:
             task = None
             prompt = ""
@@ -195,6 +194,19 @@ def run_task(
         if existing.status == "completed":
             typer.echo(f"[hao] {existing.job_id}: {existing.status}")
             return
+        if existing.status == "running":
+            typer.echo(
+                f"[hao] ERROR: Job {existing.job_id!r} is already running",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        if existing.status == "waiting_review":
+            typer.echo(
+                f"[hao] ERROR: Job {existing.job_id!r} is waiting_review; "
+                f"run `hao approve {existing.job_id}` (or `--reject`)",
+                err=True,
+            )
+            raise typer.Exit(code=1)
         job_id = existing.job_id
     else:
         job = store.enqueue(task, prompt=prompt)

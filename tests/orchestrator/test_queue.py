@@ -189,3 +189,14 @@ class TestJobStore:
         # New enqueues still work on the migrated DB.
         store.enqueue(TaskSpec(id="new", title="New"), job_id="n1", prompt="hi")
         assert store.runnable_input("n1")[1] == "hi"
+
+    def test_depends_on_override_round_trip(self, tmp_path: Path) -> None:
+        """Preserves enqueue-time depends_on override across runnable_input()."""
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        task = TaskSpec(id="demo", title="Demo", depends_on=["orig"])
+        store.enqueue(task, job_id="j1", depends_on=["override-a", "override-b"], prompt="go")
+        reopened = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        restored, prompt = reopened.runnable_input("j1")
+        assert restored.depends_on == ["override-a", "override-b"]
+        assert prompt == "go"
+        assert reopened.get("j1").depends_on == ("override-a", "override-b")
