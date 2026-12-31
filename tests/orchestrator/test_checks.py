@@ -37,7 +37,7 @@ class TestShellCheck:
     async def test_pass(self, tmp_path: Path) -> None:
         """Reports passed outcome when shell command exits zero."""
         spec = CheckSpec(name="ok", kind="shell", command="echo hello")
-        outcome = await ShellCheckRunner().run(spec, tmp_path, tmp_path / "out")
+        outcome = await ShellCheckRunner(allow_shell=True).run(spec, tmp_path, tmp_path / "out")
         assert outcome.passed is True
         assert outcome.name == "ok"
         assert outcome.kind == "shell"
@@ -46,7 +46,7 @@ class TestShellCheck:
     async def test_fail(self, tmp_path: Path) -> None:
         """Reports failed outcome when shell command exits non-zero."""
         spec = CheckSpec(name="fail", kind="shell", command="echo boom >&2 && exit 3")
-        outcome = await ShellCheckRunner().run(spec, tmp_path, tmp_path / "out")
+        outcome = await ShellCheckRunner(allow_shell=True).run(spec, tmp_path, tmp_path / "out")
         assert outcome.passed is False
         assert "boom" in outcome.summary
 
@@ -58,7 +58,7 @@ class TestShellCheck:
             command="sleep 5",
             timeout_seconds=1,
         )
-        outcome = await ShellCheckRunner().run(spec, tmp_path, tmp_path / "out")
+        outcome = await ShellCheckRunner(allow_shell=True).run(spec, tmp_path, tmp_path / "out")
         assert outcome.passed is False
         assert "Timed out" in outcome.summary
 
@@ -79,10 +79,10 @@ class TestShellCheck:
         outcome = await ShellCheckRunner(allow_shell=True).run(spec, tmp_path, tmp_path / "out")
         assert outcome.passed is True
 
-    async def test_shell_disabled(self, tmp_path: Path) -> None:
-        """Shell checks fail cleanly when allow_shell is not enabled."""
+    async def test_shell_disabled_by_default(self, tmp_path: Path) -> None:
+        """Refuses shell checks by default unless allow_shell is explicitly enabled."""
         spec = CheckSpec(name="ok", kind="shell", command="echo hello")
-        outcome = await ShellCheckRunner(allow_shell=False).run(spec, tmp_path, tmp_path / "out")
+        outcome = await ShellCheckRunner().run(spec, tmp_path, tmp_path / "out")
         assert outcome.passed is False
         assert "allow_shell" in outcome.summary
 
@@ -247,16 +247,25 @@ class TestBrowserCheck:
                 return None
 
         class _FakeChromium:
-            async def launch(self) -> _FakeBrowser:
+            def __init__(self) -> None:
+                self.env: dict[str, str] | None = None
+
+            async def launch(self, *, env: dict[str, str] | None = None) -> _FakeBrowser:
+                self.env = env
                 return _FakeBrowser()
+
+        chromium = _FakeChromium()
 
         class _FakeContext:
             async def __aenter__(self) -> object:
-                return type("_PW", (), {"chromium": _FakeChromium()})()
+                return type("_PW", (), {"chromium": chromium})()
 
             async def __aexit__(self, *args: object) -> None:
                 del args
 
+        monkeypatch.setenv("DB_PASSWORD", "db-dummy")
+        monkeypatch.setenv("ROUTER_API_KEY", "secret-val")
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
         fake_mod = ModuleType("playwright.async_api")
         fake_mod.async_playwright = lambda: _FakeContext()  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "playwright.async_api", fake_mod)
@@ -268,6 +277,10 @@ class TestBrowserCheck:
         assert outcome.artifact == out_dir / "home.png"
         assert (out_dir / "home.png").is_file()
         assert seen == ["https://example.com"]
+        assert isinstance(chromium.env, dict)
+        assert "DB_PASSWORD" not in chromium.env
+        assert "ROUTER_API_KEY" not in chromium.env
+        assert chromium.env.get("PATH") == "/usr/bin:/bin"
 
 
 class TestRunChecks:
@@ -296,6 +309,14 @@ class TestRunChecks:
         )
         assert calls == ["sh:unit", "md:clip"]
         assert [o.passed for o in outcomes] == [True, True]
+
+    async def test_shell_disabled_by_default(self, tmp_path: Path) -> None:
+        """Default run_checks disables shell checks unless allow_shell is True."""
+        spec = CheckSpec(name="unit", kind="shell", command="echo hi")
+        outcomes = await run_checks([spec], tmp_path, tmp_path / "out")
+        assert len(outcomes) == 1
+        assert outcomes[0].passed is False
+        assert "allow_shell" in outcomes[0].summary
 
     async def test_unknown_runner(self, tmp_path: Path) -> None:
         """Returns a failed outcome when no runner matches a check kind."""

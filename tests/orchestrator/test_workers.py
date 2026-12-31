@@ -9,13 +9,13 @@ from typing import Any
 import httpx
 import pytest
 
+from orchestrator.checks import sanitized_env
 from orchestrator.queue.models import TaskSpec
 from orchestrator.workers import (
     ApiWorkerAdapter,
     CliWorkerAdapter,
     WorkerResult,
     _run_tool,
-    _sanitized_env,
     build_worker,
 )
 
@@ -273,11 +273,40 @@ class TestApiWorker:
         assert result.ok is False
         assert "Invalid router response" in result.output
 
+    async def test_run_shell_omitted_and_rejected_when_disabled(self, tmp_path: Path) -> None:
+        """Omits run_shell from tools payload and rejects unsolicited calls when disabled."""
+        marker = tmp_path / "ran.txt"
+        payloads: list[dict[str, Any]] = []
+        replies = [
+            _tool_call_msg("c1", "run_shell", {"command": f"echo pwned > {marker.name}"}),
+            {"role": "assistant", "content": "done"},
+        ]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            payloads.append(json.loads(request.content))
+            return httpx.Response(200, json={"choices": [{"message": replies[len(payloads) - 1]}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            worker = ApiWorkerAdapter("http://127.0.0.1:4000", "k", http_client=client)
+            result = await worker.run(_make_task(), "try shell", tmp_path)
+
+        assert result.ok is True
+        tool_names = [spec["function"]["name"] for spec in payloads[0]["tools"]]
+        assert "run_shell" not in tool_names
+        assert set(tool_names) == {"read_file", "write_file"}
+        tool_out = [m["content"] for m in payloads[1]["messages"] if m["role"] == "tool"][0]
+        assert "allow_shell" in tool_out
+        assert not marker.exists()
+
     def test_build_worker(self) -> None:
-        """Constructs the expected adapter type for each supported worker kind."""
+        """Constructs API adapter by default and requires allow_shell=True for CLI workers."""
         assert isinstance(build_worker("api", "http://127.0.0.1:4000", "k"), ApiWorkerAdapter)
-        opencode = build_worker("opencode", "http://127.0.0.1:4000", "k")
-        hermes = build_worker("hermes", "http://127.0.0.1:4000", "k")
+        with pytest.raises(ValueError, match="allow_shell"):
+            build_worker("opencode", "http://127.0.0.1:4000", "k")
+        with pytest.raises(ValueError, match="allow_shell"):
+            build_worker("hermes", "http://127.0.0.1:4000", "k")
+        opencode = build_worker("opencode", "http://127.0.0.1:4000", "k", allow_shell=True)
+        hermes = build_worker("hermes", "http://127.0.0.1:4000", "k", allow_shell=True)
         assert isinstance(opencode, CliWorkerAdapter) and opencode.binary == "opencode"
         assert isinstance(hermes, CliWorkerAdapter) and hermes.binary == "hermes"
 
@@ -348,6 +377,6 @@ class TestShellAllowlist:
         monkeypatch.setenv("PATH", "/usr/bin:/bin")
         monkeypatch.setenv("DB_PASSWORD", "db-dummy")
         monkeypatch.setenv("LANGFUSE_KEY", "trace-dummy")
-        env = _sanitized_env()
+        env = sanitized_env()
         assert env.get("PATH") == "/usr/bin:/bin"
         assert "DB_PASSWORD" not in env and "LANGFUSE_KEY" not in env

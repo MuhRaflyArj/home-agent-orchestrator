@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from orchestrator.checks import sanitized_env
 from orchestrator.config import parse_loopback_listen
 from orchestrator.queue.models import TaskSpec, WorkerKind
 
@@ -27,13 +28,6 @@ CliBinary = Literal["opencode", "hermes"]
 
 _SHELL_TIMEOUT_SECONDS = 120
 _MAX_OUTPUT_CHARS = 16_000
-# Only these parent vars are inherited by subprocesses by default; all
-# secrets and other parent vars (e.g. DB passwords, tracing keys) are dropped.
-_ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL")
-
-
-def _sanitized_env() -> dict[str, str]:
-    return {name: os.environ[name] for name in _ENV_ALLOWLIST if name in os.environ}
 
 
 async def _wait_for_group(
@@ -192,7 +186,7 @@ async def _run_tool(name: str, raw_args: str, cwd: Path, *, allow_shell: bool = 
             proc = await asyncio.create_subprocess_shell(
                 command,
                 cwd=target_cwd,
-                env=_sanitized_env(),
+                env=sanitized_env(),
                 start_new_session=True,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -386,7 +380,7 @@ class CliWorkerAdapter:
                 "--",
                 prompt,
                 cwd=cwd,
-                env=_sanitized_env(),
+                env=sanitized_env(),
                 start_new_session=True,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -412,8 +406,11 @@ def build_worker(
     """Construct the worker adapter matching the requested kind."""
     if kind == "api":
         return ApiWorkerAdapter(router_url, api_key, allow_shell=allow_shell)
-    if kind == "opencode":
-        return CliWorkerAdapter("opencode")
-    if kind == "hermes":
-        return CliWorkerAdapter("hermes")
+    if kind in ("opencode", "hermes"):
+        if not allow_shell:
+            raise ValueError(
+                f"CLI worker {kind!r} can run arbitrary shell commands; "
+                "explicit allow_shell=True is required"
+            )
+        return CliWorkerAdapter(kind)
     raise ValueError(f"Unsupported worker kind: {kind!r}")

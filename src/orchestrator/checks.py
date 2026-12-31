@@ -2,7 +2,7 @@
 
 A check's working directory confines relative paths only; shell checks run as
 the current user with full filesystem access, so cwd gives no isolation.
-Shell access is explicit (kind=shell, ShellCheckRunner(allow_shell=True))
+Shell access is explicit opt-in (allow_shell=True; default False)
 and subprocess env is allowlisted, not inherited.
 """
 
@@ -23,12 +23,14 @@ from urllib.parse import urlparse
 
 from orchestrator.queue.models import CheckSpec
 
-# Only these parent vars are inherited by check subprocesses by default.
-_ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL")
+# Only these parent vars are inherited by worker/check subprocesses; secrets
+# and other parent vars (e.g. DB passwords, tracing keys) are dropped.
+ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL")
 
 
-def _sanitized_env() -> dict[str, str]:
-    return {name: os.environ[name] for name in _ENV_ALLOWLIST if name in os.environ}
+def sanitized_env() -> dict[str, str]:
+    """Return a copy of os.environ filtered to ENV_ALLOWLIST."""
+    return {name: os.environ[name] for name in ENV_ALLOWLIST if name in os.environ}
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +82,7 @@ async def _wait_for_output(
 class ShellCheckRunner:
     """Run a shell verification command; allow_shell is explicit for trusted tasks."""
 
-    def __init__(self, *, allow_shell: bool = True) -> None:
+    def __init__(self, *, allow_shell: bool = False) -> None:
         self.allow_shell = allow_shell
 
     async def run(self, spec: CheckSpec, cwd: Path, outputs_dir: Path) -> CheckOutcome:
@@ -96,7 +98,7 @@ class ShellCheckRunner:
             proc = await asyncio.create_subprocess_shell(
                 spec.command,
                 cwd=cwd,
-                env=_sanitized_env(),
+                env=sanitized_env(),
                 start_new_session=True,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -164,7 +166,7 @@ class MediaCheckRunner:
                 "-of",
                 "json",
                 str(target),
-                env=_sanitized_env(),
+                env=sanitized_env(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -251,7 +253,7 @@ class BrowserCheckRunner:
             )
         try:
             async with playwright_api.async_playwright() as pw:
-                browser = await pw.chromium.launch()
+                browser = await pw.chromium.launch(env=sanitized_env())
                 try:
                     page = await browser.new_page()
                     await page.goto(spec.target, timeout=spec.timeout_seconds * 1000)
@@ -276,7 +278,7 @@ async def run_checks(
     outputs_dir: Path,
     runners: Mapping[str, CheckRunner] | None = None,
     *,
-    allow_shell: bool = True,
+    allow_shell: bool = False,
 ) -> list[CheckOutcome]:
     """Run check specifications sequentially using the configured runner mapping."""
     active_runners: Mapping[str, CheckRunner] = (
