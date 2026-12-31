@@ -42,12 +42,19 @@ def _settings() -> SettingsConfig:
 
 class TestAutomatedReview:
     async def test_decision_gate(self) -> None:
-        """Uses /v1/systemone when task.decision_profile is set."""
+        """Uses HIR System One state and named questions, approving noul 0.99."""
+        import json as _json
+
         task = TaskSpec(id="t1", title="Demo", decision_profile="decision-gate")
 
         def handler(request: httpx.Request) -> httpx.Response:
             assert request.url.path == "/v1/systemone"
-            return httpx.Response(200, json={"decision": "yes"})
+            payload = _json.loads(request.content)
+            assert isinstance(payload["questions"], dict)
+            assert payload["questions"]["approved"]["type"] == "noul"
+            assert "instructions" in payload["questions"]["approved"]
+            assert "screen" in payload["state"]
+            return httpx.Response(200, json={"answers": {"approved": {"noul": 0.99}}})
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             decision = await run_automated_review(
@@ -60,6 +67,53 @@ class TestAutomatedReview:
             )
         assert decision.approved is True
         assert decision.source == "decision-gate"
+
+    async def test_decision_gate_threshold(self) -> None:
+        """Approves at the 0.9 threshold and sends below it to human review."""
+        task = TaskSpec(id="t-thr", title="Demo", decision_profile="decision-gate")
+
+        async def run_with(noul: float) -> bool:
+            def handler(_request: httpx.Request) -> httpx.Response:
+                return httpx.Response(200, json={"answers": {"approved": {"noul": noul}}})
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                decision = await run_automated_review(
+                    task,
+                    "http://127.0.0.1:4000",
+                    "key",
+                    worker_output="x",
+                    checks_summary="y",
+                    http_client=client,
+                )
+            return decision.approved
+
+        assert await run_with(0.9) is True
+        assert await run_with(0.89) is False
+
+    async def test_decision_gate_malformed(self) -> None:
+        """Sends malformed System One replies to human review."""
+        task = TaskSpec(id="t-mal", title="Demo", decision_profile="decision-gate")
+        for body in (
+            {"approved": True},
+            {"answers": {"approved": {"noul": "high"}}},
+            {"answers": {"approved": {"noul": 1.5}}},
+            {"answers": {}},
+        ):
+
+            def handler(_request: httpx.Request, _body: dict[str, object] = body) -> httpx.Response:
+                return httpx.Response(200, json=_body)
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                decision = await run_automated_review(
+                    task,
+                    "http://127.0.0.1:4000",
+                    "key",
+                    worker_output="x",
+                    checks_summary="y",
+                    http_client=client,
+                )
+            assert decision.approved is False
+            assert decision.source == "decision-gate"
 
     async def test_supervisor_json(self) -> None:
         """Uses supervisor chat completion when decision_profile is None."""
@@ -179,7 +233,7 @@ class TestJobRunner:
         job = store.enqueue(task, job_id="j1")
 
         def handler(_request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json={"decision": "yes"})
+            return httpx.Response(200, json={"answers": {"approved": {"noul": 0.99}}})
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             result = await execute_job(
