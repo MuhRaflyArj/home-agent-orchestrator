@@ -103,6 +103,102 @@ describe("createWorkerApp", () => {
   });
 });
 
+describe("createWorkerApp restart persistence", () => {
+  it("serves completed jobs from disk after restart and prunes expired listings", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "hao-worker-restart-"));
+    const headers = { authorization: "Bearer worker-secret" };
+    const pipeline = async (_raw: unknown, opts: { outputPath: string }) => {
+      await fs.mkdir(path.dirname(opts.outputPath), { recursive: true });
+      await fs.writeFile(opts.outputPath, Buffer.from("fake-mp4"));
+      return {
+        outputPath: opts.outputPath,
+        durationSec: 4,
+        totalFrames: 120,
+        usedSoftwareFallback: false,
+        scenes: [],
+      };
+    };
+    const makeApp = () =>
+      createWorkerApp({
+        apiKey: "worker-secret",
+        jobsDir: tmpDir,
+        retentionDays: 7,
+        runPipelineFn: pipeline,
+      });
+    const waitCompleted = async (
+      app: ReturnType<typeof makeApp>,
+      id: string,
+    ): Promise<void> => {
+      for (let i = 0; i < 50; i += 1) {
+        const resp = await app.inject({ method: "GET", url: `/renders/${id}`, headers });
+        if (resp.statusCode === 200 && resp.json().status === "completed") {
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error(`job ${id} did not complete`);
+    };
+    try {
+      const first = makeApp();
+      const created = await first.inject({
+        method: "POST",
+        url: "/renders",
+        headers,
+        payload: { title: "Demo", scenes: [{ title: "S1" }] },
+      });
+      assert.equal(created.statusCode, 202);
+      const id = created.json().job_id as string;
+      await waitCompleted(first, id);
+      await first.close();
+
+      // Expired completed job written directly to disk; should be pruned on next render.
+      const expiredDir = path.join(tmpDir, "old-done");
+      await fs.mkdir(expiredDir, { recursive: true });
+      await fs.writeFile(
+        path.join(expiredDir, "status.json"),
+        JSON.stringify({
+          job_id: "old-done",
+          status: "completed",
+          created_at: "2020-01-01T00:00:00Z",
+          updated_at: "2020-01-01T00:00:00Z",
+          output_path: path.join(expiredDir, "output.mp4"),
+        }),
+      );
+
+      const second = makeApp();
+      try {
+        const list = await second.inject({ method: "GET", url: "/renders", headers });
+        assert.equal(list.statusCode, 200);
+        const listed = list.json().jobs as Array<{ job_id: string; status: string }>;
+        assert.ok(listed.some((j) => j.job_id === id && j.status === "completed"));
+
+        const single = await second.inject({ method: "GET", url: `/renders/${id}`, headers });
+        assert.equal(single.statusCode, 200);
+        assert.equal(single.json().status, "completed");
+        const video = await second.inject({ method: "GET", url: `/renders/${id}/video`, headers });
+        assert.equal(video.statusCode, 200);
+        assert.equal(video.body, "fake-mp4");
+
+        const secondCreated = await second.inject({
+          method: "POST",
+          url: "/renders",
+          headers,
+          payload: { title: "Demo", scenes: [{ title: "S1" }] },
+        });
+        await waitCompleted(second, secondCreated.json().job_id as string);
+        const after = await second.inject({ method: "GET", url: "/renders", headers });
+        const afterIds = (after.json().jobs as Array<{ job_id: string }>).map((j) => j.job_id);
+        assert.ok(!afterIds.includes("old-done"));
+        assert.ok(afterIds.includes(id));
+      } finally {
+        await second.close();
+      }
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("pruneExpiredJobs", () => {
   it("deletes expired completed/failed jobs while keeping recent and active ones", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "hao-prune-"));

@@ -102,6 +102,50 @@ function constantTimeTokenMatch(provided: string, expected: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+async function readStatus(
+  jobsDir: string,
+  jobId: string,
+): Promise<RenderJobRecord | null> {
+  try {
+    const record = JSON.parse(
+      await fs.readFile(path.join(jobsDir, jobId, "status.json"), "utf-8"),
+    ) as RenderJobRecord;
+    if (
+      !record ||
+      typeof record !== "object" ||
+      record.job_id !== jobId ||
+      !["queued", "running", "completed", "failed"].includes(record.status) ||
+      typeof record.output_path !== "string"
+    ) {
+      return null;
+    }
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+async function listJobsFromDisk(jobsDir: string): Promise<RenderJobRecord[]> {
+  let entries: fsSync.Dirent[];
+  try {
+    entries = await fs.readdir(jobsDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const jobs: RenderJobRecord[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !JOB_ID_RE.test(entry.name)) {
+      continue;
+    }
+    const record = await readStatus(jobsDir, entry.name);
+    if (record) {
+      jobs.push(record);
+    }
+  }
+  jobs.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.job_id.localeCompare(b.job_id));
+  return jobs;
+}
+
 async function writeStatus(jobsDir: string, record: RenderJobRecord): Promise<void> {
   const jobDir = path.join(jobsDir, record.job_id);
   await fs.mkdir(jobDir, { recursive: true });
@@ -123,6 +167,10 @@ export function createWorkerApp(options: WorkerOptions = {}): FastifyInstance {
 
   function expectedApiKey(): string {
     return (options.apiKey ?? process.env.ROUTER_API_KEY ?? "").trim();
+  }
+
+  async function lookupJob(jobId: string): Promise<RenderJobRecord | null> {
+    return jobs.get(jobId) ?? (await readStatus(jobsDir, jobId));
   }
 
   async function requireAuth(request: FastifyRequest, reply: FastifyReply): Promise<void> {
@@ -173,7 +221,12 @@ export function createWorkerApp(options: WorkerOptions = {}): FastifyInstance {
       }
       record.updated_at = new Date().toISOString();
       await writeStatus(jobsDir, record);
-      await pruneExpiredJobs(jobsDir, retentionDays);
+      const removed = await pruneExpiredJobs(jobsDir, retentionDays);
+      for (const id of removed) {
+        jobs.delete(id);
+      }
+      // Terminal jobs live on disk; memory keeps only queued/running work.
+      jobs.delete(next.jobId);
     }
     busy = false;
     if (queue.length > 0) {
@@ -212,9 +265,18 @@ export function createWorkerApp(options: WorkerOptions = {}): FastifyInstance {
     return reply.code(202).send({ job_id: jobId, status: record.status });
   });
 
-  app.get("/renders", { preHandler: requireAuth }, async () => ({
-    jobs: Array.from(jobs.values()),
-  }));
+  app.get("/renders", { preHandler: requireAuth }, async () => {
+    const byId = new Map<string, RenderJobRecord>();
+    for (const record of await listJobsFromDisk(jobsDir)) {
+      byId.set(record.job_id, record);
+    }
+    for (const record of jobs.values()) {
+      if (record.status === "queued" || record.status === "running") {
+        byId.set(record.job_id, record);
+      }
+    }
+    return { jobs: Array.from(byId.values()) };
+  });
 
   app.get<{ Params: { jobId: string } }>(
     "/renders/:jobId",
@@ -224,7 +286,7 @@ export function createWorkerApp(options: WorkerOptions = {}): FastifyInstance {
       if (!JOB_ID_RE.test(jobId)) {
         return reply.code(400).send({ detail: "Invalid jobId" });
       }
-      const record = jobs.get(jobId);
+      const record = await lookupJob(jobId);
       if (!record) {
         return reply.code(404).send({ detail: `Render job not found: ${jobId}` });
       }
@@ -240,7 +302,7 @@ export function createWorkerApp(options: WorkerOptions = {}): FastifyInstance {
       if (!JOB_ID_RE.test(jobId)) {
         return reply.code(400).send({ detail: "Invalid jobId" });
       }
-      const record = jobs.get(jobId);
+      const record = await lookupJob(jobId);
       if (!record) {
         return reply.code(404).send({ detail: `Render job not found: ${jobId}` });
       }
