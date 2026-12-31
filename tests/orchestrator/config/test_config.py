@@ -180,3 +180,72 @@ class TestSettingsConfig:
                 env_file=env_file,
                 allow_missing_secrets=False,
             )
+
+    def test_local_setup_without_cloud_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Passes with only router and primary keys when no profile uses openrouter."""
+        for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "ROUTER_API_KEY=router-real\nPRIMARY_API_KEY=primary-real\n"
+            "OPENROUTER_API_KEY=<token_here>\n",
+            encoding="utf-8",
+        )
+
+        settings, problems = validate_settings(
+            REPO_ROOT / "settings.example.yaml", env_file=env_file
+        )
+        assert settings.profiles["chat-default"].endpoint == "primary"
+        assert problems == []
+
+    def test_placeholder_rejected(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Rejects placeholder values for required secrets instead of accepting the example."""
+        for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "ROUTER_API_KEY=<token_here>\nPRIMARY_API_KEY=primary-real\n", encoding="utf-8"
+        )
+
+        with pytest.raises(RuntimeError, match="Placeholder.*ROUTER_API_KEY"):
+            validate_settings(REPO_ROOT / "settings.example.yaml", env_file=env_file)
+
+    def test_placeholder_primary_notes_hir_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Placeholder PRIMARY_API_KEY error notes it should match HIR SERVER_API_KEY."""
+        for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "ROUTER_API_KEY=router-real\nPRIMARY_API_KEY=<token_here>\n", encoding="utf-8"
+        )
+
+        with pytest.raises(RuntimeError, match="SERVER_API_KEY"):
+            validate_settings(REPO_ROOT / "settings.example.yaml", env_file=env_file)
+
+    def test_allow_missing_reports_placeholders(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Reports missing and placeholder required vars without raising when allowed."""
+        for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text("ROUTER_API_KEY=<token_here>\n", encoding="utf-8")
+
+        _, problems = validate_settings(
+            REPO_ROOT / "settings.example.yaml",
+            env_file=env_file,
+            allow_missing_secrets=True,
+        )
+        assert problems == ["ROUTER_API_KEY", "PRIMARY_API_KEY"]
+
+    def test_template_validation_separate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Loads the example template without any secret environment present."""
+        for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+
+        settings = load_settings(REPO_ROOT / "settings.example.yaml")
+        assert set(settings.endpoints) == {"primary", "openrouter"}

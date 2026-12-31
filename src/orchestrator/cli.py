@@ -65,7 +65,7 @@ def config_check(
         bool,
         typer.Option(
             "--allow-missing-secrets",
-            help="Report missing secret env vars as warnings instead of failing.",
+            help="Report missing or placeholder secret env vars as warnings instead of failing.",
         ),
     ] = False,
 ) -> None:
@@ -86,7 +86,7 @@ def config_check(
         f"router={settings_cfg.router.listen}"
     )
     if missing:
-        typer.echo(f"[hao] WARN: missing secrets: {', '.join(missing)}")
+        typer.echo(f"[hao] WARN: missing or placeholder secrets: {', '.join(missing)}")
 
 
 @app.command("router")
