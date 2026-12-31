@@ -56,14 +56,23 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    ```bash
    ./scripts/checks/providers.sh
    ```
-6. Manage the persistent SQLite WAL task queue:
+6. First task (shipped in `tasks/demo/`: `task.yaml` + `prompt.md`). Run from the repository root with the router running (step 4) and `ROUTER_API_KEY` set in `.env`:
    ```bash
-   uv run hao enqueue tasks/demo/task.yaml
-   uv run hao run tasks/demo/task.yaml
+   uv run hao run tasks/demo/task.yaml --settings settings.example.yaml
+   ```
+   (Omit `--settings` to use the local `settings.yaml` copied in step 1.)
+   `hao run` enqueues the task and prints `[hao] <job-id>: waiting_review` (an auto-generated ID like `demo-a1b2c3d4`). Inspect and approve it using that `<job-id>`:
+   ```bash
    uv run hao status
    uv run hao report <job-id>
    uv run hao logs <job-id>
    uv run hao approve <job-id>
+   uv run hao status <job-id>
+   ```
+   Expected result: the job is `waiting_review` with `- [PASS] prompt-present` and a one-line greeting in `jobs/<job-id>/report.md` (and the greeting in `jobs/<job-id>/logs/worker.log`); `hao approve <job-id>` marks it `completed`. The shell check (`test -f tasks/demo/prompt.md`) runs relative to the current working directory, so invoke `hao run` from the repository root; no files are modified.
+   Other queue commands (enqueue-only; do not pre-enqueue before `hao run`, which always creates a new job on this branch):
+   ```bash
+   uv run hao enqueue tasks/demo/task.yaml --job-id demo
    ```
 7. Run the unified MCP server (stdio or loopback HTTP on 127.0.0.1:4001):
    ```bash

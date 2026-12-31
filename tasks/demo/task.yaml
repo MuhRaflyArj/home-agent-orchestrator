@@ -1,0 +1,13 @@
+id: demo
+title: "Demo: greet the workspace"
+prompt_file: prompt.md
+worker: api
+profile: chat-default
+supervisor_profile: supervisor
+decision_profile: null
+require_human_approval: true
+checks:
+  - name: prompt-present
+    kind: shell
+    command: "test -f tasks/demo/prompt.md"
+    timeout_seconds: 30
