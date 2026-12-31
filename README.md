@@ -65,6 +65,7 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    uv run hao logs <job-id>
    uv run hao approve <job-id>
    ```
+   Automated `decision-gate` approval uses HIR's System One `answers.approved.noul` probability with threshold `0.9` (malformed replies or scores below `0.9` fall back to human review).
 7. Run the unified MCP server (stdio or loopback HTTP on 127.0.0.1:4001):
    ```bash
    uv run hao mcp --transport stdio

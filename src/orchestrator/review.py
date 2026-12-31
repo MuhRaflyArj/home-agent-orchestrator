@@ -30,6 +30,50 @@ def _validate_loopback_url(router_url: str) -> str:
     return router_url.rstrip("/")
 
 
+# Auto-approval requires a high System One probability; anything below this
+# threshold (or a malformed reply) is left for human review, not auto-approved.
+SYSTEMONE_APPROVAL_THRESHOLD = 0.9
+
+
+def _parse_systemone(body: dict[str, Any]) -> ReviewDecision:
+    """Parse a HIR System One reply: answers.approved.noul probability vs threshold."""
+    answers = body.get("answers")
+    if not isinstance(answers, dict):
+        return ReviewDecision(
+            approved=False,
+            reason="Decision gate returned malformed System One reply: missing answers",
+            source="decision-gate",
+        )
+    answer = answers.get("approved")
+    if not isinstance(answer, dict):
+        return ReviewDecision(
+            approved=False,
+            reason="Decision gate returned malformed System One reply: missing approved answer",
+            source="decision-gate",
+        )
+    noul = answer.get("noul")
+    if isinstance(noul, bool) or not isinstance(noul, (int, float)) or not 0.0 <= noul <= 1.0:
+        return ReviewDecision(
+            approved=False,
+            reason="Decision gate returned malformed System One reply: invalid noul probability",
+            source="decision-gate",
+        )
+    if noul >= SYSTEMONE_APPROVAL_THRESHOLD:
+        return ReviewDecision(
+            approved=True,
+            reason=f"System One noul={noul:.3f} >= threshold {SYSTEMONE_APPROVAL_THRESHOLD}",
+            source="decision-gate",
+        )
+    return ReviewDecision(
+        approved=False,
+        reason=(
+            f"System One noul={noul:.3f} below threshold {SYSTEMONE_APPROVAL_THRESHOLD}; "
+            "human review"
+        ),
+        source="decision-gate",
+    )
+
+
 def _to_bool(value: object) -> bool:
     if value is True:
         return True
@@ -82,14 +126,13 @@ async def run_automated_review(
                 headers=headers,
                 json={
                     "model": task.decision_profile,
-                    "content": evidence,
-                    "questions": [
-                        {
-                            "id": "approved",
+                    "state": {"screen": evidence},
+                    "questions": {
+                        "approved": {
                             "type": "noul",
-                            "question": "Did the task pass checks and meet requirements?",
+                            "instructions": "Did the task pass checks and meet requirements?",
                         }
-                    ],
+                    },
                 },
             )
             if resp.status_code >= 400:
@@ -112,13 +155,7 @@ async def run_automated_review(
                     reason="Decision gate returned invalid JSON",
                     source="decision-gate",
                 )
-            approved = (
-                _to_bool(body.get("approved"))
-                if "approved" in body
-                else _to_bool(body.get("decision", ""))
-            )
-            reason = str(body.get("reason", body.get("decision", "decision-gate")))[:300]
-            return ReviewDecision(approved=approved, reason=reason, source="decision-gate")
+            return _parse_systemone(body)
 
         resp = await client.post(
             f"{base_url}/v1/chat/completions",
