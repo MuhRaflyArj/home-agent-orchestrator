@@ -2,12 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
+from orchestrator.config import SettingsConfig
 from orchestrator.queue import JobStore, TaskSpec, load_queue_spec, load_task_spec
+from orchestrator.runner import execute_job
+from orchestrator.workers import WorkerResult
+
+
+def _run_gate(
+    store: JobStore, settings: SettingsConfig, task: TaskSpec, job_id: str, worker: object
+):
+    return asyncio.run(
+        execute_job(
+            store, task, job_id, prompt="x", settings=settings, router_key="k", worker=worker
+        )  # type: ignore[arg-type]
+    )
 
 
 class TestTaskSchemas:
@@ -143,3 +157,51 @@ class TestJobStore:
         store.enqueue(TaskSpec(id="a", title="A"), job_id="a", depends_on=["ghost"])
         assert store.next_runnable() is None
         assert store.get("a").status == "blocked"
+
+    def test_dependency_gate(self, tmp_path: Path) -> None:
+        """Pending, missing, and failed deps block execute_job before any worker runs."""
+        settings = SettingsConfig.model_validate(
+            {
+                "router": {"listen": "127.0.0.1:4000"},
+                "endpoints": {"primary": {"base_url": "http://127.0.0.1:8080/v1"}},
+                "profiles": {
+                    "supervisor": {"endpoint": "primary", "model": "m"},
+                    "code-worker": {"endpoint": "primary", "model": "m"},
+                },
+            }
+        )
+        calls: list[str] = []
+
+        class FakeWorker:
+            async def run(self, task: TaskSpec, prompt: str, cwd: Path) -> WorkerResult:
+                calls.append(task.id)
+                return WorkerResult(ok=True, output="done")
+
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        store.enqueue(TaskSpec(id="pre", title="Pre"), job_id="pre")
+        child = TaskSpec(id="child", title="Child", require_human_approval=True)
+        store.enqueue(child, job_id="child", depends_on=["pre"])
+        store.enqueue(child, job_id="orphan", depends_on=["ghost"])
+        store.enqueue(child, job_id="after-fail", depends_on=["pre"])
+
+        pending = _run_gate(store, settings, child, "child", FakeWorker())
+        assert pending.status == "blocked" and "not completed" in str(pending.error)
+        missing = _run_gate(store, settings, child, "orphan", FakeWorker())
+        assert missing.status == "blocked" and "Missing dependency" in str(missing.error)
+        store.update_status("pre", "failed", error="boom")
+        failed = _run_gate(store, settings, child, "after-fail", FakeWorker())
+        assert failed.status == "blocked" and "failed or blocked" in str(failed.error)
+        assert calls == []
+
+    def test_check_prerequisites(self, tmp_path: Path) -> None:
+        """Reports missing, pending, and failed deps; clears once completed."""
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        store.enqueue(TaskSpec(id="pre", title="Pre"), job_id="pre")
+        store.enqueue(TaskSpec(id="child", title="Child"), job_id="child", depends_on=["pre"])
+        store.enqueue(TaskSpec(id="orphan", title="Orphan"), job_id="orphan", depends_on=["ghost"])
+        assert "Missing dependency" in str(store.check_prerequisites("orphan"))
+        assert "not completed" in str(store.check_prerequisites("child"))
+        store.update_status("pre", "failed", error="boom")
+        assert store.check_prerequisites("child") == "Dependency failed or blocked"
+        store.update_status("pre", "completed")
+        assert store.check_prerequisites("child") is None

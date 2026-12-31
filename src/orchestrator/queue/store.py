@@ -59,6 +59,16 @@ def _row_to_record(row: sqlite3.Row) -> JobRecord:
     )
 
 
+def _prerequisite_block_reason(rec: JobRecord, by_id: dict[str, JobRecord]) -> str | None:
+    """Return why rec is blocked by missing/failed/blocked deps, else None."""
+    missing = [d for d in rec.depends_on if d not in by_id]
+    if missing:
+        return f"Missing dependency: {missing[0]}"
+    if any(by_id[d].status in ("failed", "blocked") for d in rec.depends_on):
+        return "Dependency failed or blocked"
+    return None
+
+
 def _has_cycle(graph: dict[str, tuple[str, ...]]) -> bool:
     visiting: set[str] = set()
     visited: set[str] = set()
@@ -196,14 +206,8 @@ class JobStore:
                 for rec in records:
                     if rec.status != "queued":
                         continue
-                    missing = [d for d in rec.depends_on if d not in by_id]
-                    dep_states = [by_id[d].status for d in rec.depends_on if d in by_id]
-                    if missing or any(s in ("failed", "blocked") for s in dep_states):
-                        reason = (
-                            f"Missing dependency: {missing[0]}"
-                            if missing
-                            else "Dependency failed or blocked"
-                        )
+                    reason = _prerequisite_block_reason(rec, by_id)
+                    if reason is not None:
                         now = _now_iso()
                         conn.execute(
                             "UPDATE jobs SET status = 'blocked', error = ?, updated_at = ? "
@@ -220,6 +224,18 @@ class JobStore:
                     continue
                 if all(d in by_id and by_id[d].status == "completed" for d in rec.depends_on):
                     return rec
+        return None
+
+    def check_prerequisites(self, job_id: str) -> str | None:
+        """Return why job_id must not start yet (missing/failed/pending deps), else None."""
+        rec = self.get(job_id)
+        by_id = {r.job_id: r for r in self.list_jobs()}
+        reason = _prerequisite_block_reason(rec, by_id)
+        if reason is not None:
+            return reason
+        for dep in rec.depends_on:
+            if by_id[dep].status != "completed":
+                return f"Dependency not completed: {dep} ({by_id[dep].status})"
         return None
 
     def update_status(

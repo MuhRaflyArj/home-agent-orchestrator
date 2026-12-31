@@ -43,6 +43,10 @@ async def execute_job(
     logs_dir.mkdir(parents=True, exist_ok=True)
     outputs_dir.mkdir(parents=True, exist_ok=True)
 
+    blocker = store.check_prerequisites(job_id)
+    if blocker is not None:
+        return store.update_status(job_id, "blocked", error=blocker)
+
     job = store.update_status(job_id, "running", increment_attempts=True)
     run_cwd = cwd or Path.cwd()
     check_outcomes: list[CheckOutcome] = []
