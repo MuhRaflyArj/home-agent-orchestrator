@@ -10,6 +10,7 @@ from orchestrator.config.models import (
     SettingsConfig,
     ToggleConfig,
     parse_loopback_listen,
+    validate_loopback_url,
 )
 
 __all__ = [
@@ -22,5 +23,6 @@ __all__ = [
     "ToggleConfig",
     "load_settings",
     "parse_loopback_listen",
+    "validate_loopback_url",
     "validate_settings",
 ]

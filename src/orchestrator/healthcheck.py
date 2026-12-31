@@ -10,13 +10,12 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlparse
 
 import httpx
 from dotenv import dotenv_values
 
 from orchestrator import apps, checks_providers, comfyui
-from orchestrator.config import load_settings, parse_loopback_listen
+from orchestrator.config import load_settings, parse_loopback_listen, validate_loopback_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 Status = Literal["PASS", "SKIP", "FAIL"]
@@ -29,14 +28,6 @@ class CheckResult:
     name: str
     status: Status
     detail: str
-
-
-def _validate_loopback_url(url: str) -> str:
-    parsed = urlparse(url.strip())
-    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port is None:
-        raise ValueError(f"URL must be strictly http://127.0.0.1:<port>, got {url!r}")
-    parse_loopback_listen(f"{parsed.hostname}:{parsed.port}")
-    return f"http://{parsed.hostname}:{parsed.port}"
 
 
 def _read_router_api_key(env_file: Path) -> str:
@@ -63,7 +54,8 @@ def _check_remotion_live(
     *,
     client: httpx.Client | None = None,
 ) -> str:
-    base_url = _validate_loopback_url(remotion_url)
+    # Discard path: the origin is combined with /healthz and /renders below.
+    base_url = validate_loopback_url(remotion_url)
     api_key = _read_router_api_key(env_file)
     if not api_key:
         raise RuntimeError("Missing required secret environment variable: ROUTER_API_KEY")

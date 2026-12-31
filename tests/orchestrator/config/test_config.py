@@ -14,6 +14,7 @@ from orchestrator.config import (
     SettingsConfig,
     load_settings,
     parse_loopback_listen,
+    validate_loopback_url,
     validate_settings,
 )
 
@@ -48,6 +49,55 @@ class TestTemplates:
             "job_retention_days": 7,
         }
         assert data["modules"]["comfyui"] == {"enabled": True}
+
+
+class TestValidateLoopbackUrl:
+    def test_default_and_custom_ports(self) -> None:
+        """Accepts the default and custom loopback ports as origins."""
+        assert validate_loopback_url("http://127.0.0.1:4000") == "http://127.0.0.1:4000"
+        assert validate_loopback_url("http://127.0.0.1:4123") == "http://127.0.0.1:4123"
+        assert validate_loopback_url("  http://127.0.0.1:8080  ") == "http://127.0.0.1:8080"
+
+    def test_discard_path_by_default(self) -> None:
+        """Drops path, query, fragment, and trailing slash by default."""
+        assert (
+            validate_loopback_url("http://127.0.0.1:3001/prefix/?x=1#frag")
+            == "http://127.0.0.1:3001"
+        )
+
+    def test_keep_path(self) -> None:
+        """Preserves a service prefix but drops query, fragment, and trailing slash."""
+        assert (
+            validate_loopback_url("http://127.0.0.1:8080/prefix/?x=1#frag", keep_path=True)
+            == "http://127.0.0.1:8080/prefix"
+        )
+        assert (
+            validate_loopback_url("http://127.0.0.1:4000/", keep_path=True)
+            == "http://127.0.0.1:4000"
+        )
+
+    @pytest.mark.parametrize(
+        "bad_url",
+        [
+            "http://localhost:4000",
+            "http://0.0.0.0:4000",
+            "http://example.com:4000",
+            "http://[::1]:4000",
+            "https://127.0.0.1:4000",
+            "http://127.0.0.1",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:70000",
+            "http://127.0.0.1:notaport",
+            "http://user@127.0.0.1:4000",
+            "http://user:pass@127.0.0.1:4000",
+            "127.0.0.1:4000",
+            "",
+        ],
+    )
+    def test_invalid_hosts_and_ports(self, bad_url: str) -> None:
+        """Rejects non-loopback hosts, non-http schemes, and bad ports."""
+        with pytest.raises(ValueError):
+            validate_loopback_url(bad_url)
 
 
 class TestSettingsConfig:

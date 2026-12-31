@@ -66,6 +66,11 @@ class TestApiWorker:
         with pytest.raises(ValueError):
             ApiWorkerAdapter(bad_url, "router-secret")
 
+    def test_custom_port_discards_path(self) -> None:
+        """Accepts a custom loopback port and discards any input path."""
+        worker = ApiWorkerAdapter("http://127.0.0.1:4123/prefix", "router-secret")
+        assert worker.router_url == "http://127.0.0.1:4123"
+
     async def test_direct_answer(self, tmp_path: Path) -> None:
         """Returns the assistant content immediately when no tool calls are made."""
         seen: list[httpx.Request] = []

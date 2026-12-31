@@ -5,11 +5,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 
-from orchestrator.config import parse_loopback_listen
+from orchestrator.config import validate_loopback_url
 from orchestrator.queue.models import TaskSpec
 
 
@@ -20,14 +19,6 @@ class ReviewDecision:
     approved: bool
     reason: str
     source: str
-
-
-def _validate_loopback_url(router_url: str) -> str:
-    parsed = urlparse(router_url)
-    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port is None:
-        raise ValueError(f"Router URL must be strictly http://127.0.0.1:<port>, got {router_url!r}")
-    parse_loopback_listen(f"{parsed.hostname}:{parsed.port}")
-    return router_url.rstrip("/")
 
 
 def _to_bool(value: object) -> bool:
@@ -64,7 +55,8 @@ async def run_automated_review(
     http_client: httpx.AsyncClient | None = None,
 ) -> ReviewDecision:
     """Evaluate a job via decision-gate (/v1/systemone) or supervisor chat completion."""
-    base_url = _validate_loopback_url(router_url)
+    # keep_path: preserve a service prefix for the appended /v1 routes.
+    base_url = validate_loopback_url(router_url, keep_path=True)
     headers = {"Authorization": f"Bearer {api_key}"}
     owns_client = http_client is None
     client = http_client if http_client is not None else httpx.AsyncClient(timeout=120.0)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -13,6 +14,43 @@ def parse_loopback_listen(address: str) -> tuple[str, int]:
     if not sep or host != "127.0.0.1" or not port_str.isdigit() or not 1 <= int(port_str) <= 65535:
         raise ValueError(f"Listen address must be strictly '127.0.0.1:<port>', got {address!r}")
     return host, int(port_str)
+
+
+def validate_loopback_url(url: str, *, keep_path: bool = False) -> str:
+    """Validate a local service URL and return a normalized loopback origin.
+
+    Only ``http://127.0.0.1:<port>`` is accepted (no https, credentials,
+    other hosts, or missing/out-of-range ports). By default the path,
+    query, and fragment are discarded so callers can safely append their
+    own absolute paths. Pass ``keep_path=True`` only when the caller
+    preserves a service prefix and appends after it (checks_providers
+    and review); the path is then kept with its trailing slash removed
+    while query and fragment are still dropped. Docker ingress URLs
+    that may be remote hosts are validated separately in
+    ``orchestrator.apps.validate_router_docker_url``.
+    """
+    cleaned = url.strip()
+    try:
+        parsed = urlparse(cleaned)
+        port = parsed.port
+    except ValueError:
+        raise ValueError(f"URL must be strictly http://127.0.0.1:<port>, got {url!r}") from None
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname != "127.0.0.1"
+        or port is None
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValueError(f"URL must be strictly http://127.0.0.1:<port>, got {url!r}")
+    try:
+        parse_loopback_listen(f"{parsed.hostname}:{port}")
+    except ValueError:
+        raise ValueError(f"URL must be strictly http://127.0.0.1:<port>, got {url!r}") from None
+    origin = f"http://{parsed.hostname}:{port}"
+    if keep_path and parsed.path not in ("", "/"):
+        return f"{origin}{parsed.path.rstrip('/')}"
+    return origin
 
 
 class RouterSettings(BaseModel):

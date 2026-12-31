@@ -72,7 +72,11 @@ REQUIRED_PROFILE_SECRETS: dict[str, tuple[str, ...]] = {
 
 
 def validate_router_docker_url(raw_url: str) -> str:
-    """Validate ROUTER_DOCKER_URL origin and strip any trailing slash."""
+    """Validate ROUTER_DOCKER_URL origin and strip any trailing slash.
+
+    Separate from validate_loopback_url: Docker ingress may use a remote
+    (e.g. tailnet) host, while local service clients are loopback-only.
+    """
     cleaned = raw_url.strip()
     if not cleaned or cleaned == _PLACEHOLDER_URL:
         raise ValueError("ROUTER_DOCKER_URL is missing or still placeholder '<url_here>'")
