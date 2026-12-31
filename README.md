@@ -110,6 +110,8 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy
 uv run pytest
+./scripts/checks/healthcheck.sh --settings settings.example.yaml
+./scripts/checks/healthcheck.sh --live --json
 ```
 
 ## Security Baseline
