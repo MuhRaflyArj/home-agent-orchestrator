@@ -23,6 +23,7 @@ from orchestrator.comfyui import (
 )
 from orchestrator.config import parse_loopback_listen
 from orchestrator.queue import JobStatus, JobStore, load_task_spec
+from orchestrator.report import decide_job
 
 _MCP_PROTOCOL_VERSION = "2024-11-05"
 _JOB_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
@@ -243,20 +244,11 @@ class McpServer:
                 )
 
             if name == "approve_job":
-                job_id = str(arguments["job_id"])
-                current = self.store.get(job_id)
-                if current.status != "waiting_review":
-                    return _text_result(
-                        f"Job {job_id!r} is in state {current.status!r}, not waiting_review",
-                        is_error=True,
-                    )
-                reject = bool(arguments.get("reject", False))
-                reason = str(arguments.get("reason", ""))
-                target: JobStatus = "failed" if reject else "completed"
-                updated = self.store.update_status(
-                    job_id,
-                    target,
-                    error=reason or None if reject else None,
+                updated = decide_job(
+                    self.store,
+                    str(arguments["job_id"]),
+                    reject=bool(arguments.get("reject", False)),
+                    reason=str(arguments.get("reason", "")),
                 )
                 return _text_result({"job_id": updated.job_id, "status": updated.status})
 

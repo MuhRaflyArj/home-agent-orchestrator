@@ -14,7 +14,8 @@ from dotenv import load_dotenv
 from orchestrator.clients import sync_client_configs
 from orchestrator.config import load_settings, parse_loopback_listen, validate_settings
 from orchestrator.mcp_server import McpServer, create_mcp_app
-from orchestrator.queue import JobStatus, JobStore, load_task_spec
+from orchestrator.queue import JobStore, load_task_spec
+from orchestrator.report import decide_job
 from orchestrator.runner import execute_job
 from router.app import create_app
 
@@ -254,20 +255,10 @@ def approve_cmd(
     """Approve or reject a job in waiting_review state."""
     store = _open_store(db, jobs_dir)
     try:
-        current = store.get(job_id)
-    except KeyError as exc:
+        updated = decide_job(store, job_id, reject=reject, reason=reason)
+    except (KeyError, ValueError) as exc:
         typer.echo(f"[hao] ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from exc
-
-    if current.status != "waiting_review":
-        typer.echo(
-            f"[hao] ERROR: Job {job_id!r} is in state {current.status!r}, not waiting_review",
-            err=True,
-        )
-        raise typer.Exit(code=1)
-
-    target: JobStatus = "failed" if reject else "completed"
-    updated = store.update_status(job_id, target, error=reason or None if reject else None)
     typer.echo(f"[hao] {updated.job_id}: {updated.status}")
 
 

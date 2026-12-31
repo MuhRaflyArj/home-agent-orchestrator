@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 from orchestrator.cli import app as cli_app
 from orchestrator.mcp_server import McpServer, create_mcp_app
 from orchestrator.queue import JobStore, TaskSpec
+from orchestrator.report import write_job_artifacts
 
 
 class TestMcpProtocol:
@@ -150,8 +151,13 @@ class TestMcpProtocol:
         )
         assert listed is not None and "j1" in listed["result"]["content"][0]["text"]
 
-        store.update_status("j1", "waiting_review")
-        (store.job_dir("j1") / "report.md").write_text("# Done\n", encoding="utf-8")
+        waiting = store.update_status("j1", "waiting_review")
+        write_job_artifacts(
+            store.job_dir("j1"),
+            waiting,
+            summary="Done work.",
+            checks=[("unit", True, "ok")],
+        )
 
         approved = server.handle_message(
             {
@@ -171,7 +177,9 @@ class TestMcpProtocol:
                 "params": {"name": "get_job_report", "arguments": {"job_id": "j1"}},
             }
         )
-        assert report is not None and "# Done" in report["result"]["content"][0]["text"]
+        assert report is not None
+        assert "Status: completed" in report["result"]["content"][0]["text"]
+        assert "Done work." in report["result"]["content"][0]["text"]
 
     def test_stdio_loop(self, tmp_path: Path) -> None:
         """Handles newline-delimited JSON-RPC messages and skips notifications."""
@@ -244,3 +252,42 @@ class TestMcpHttp:
         assert res.exit_code == 1
         assert "127.0.0.1" in res.output
         assert not (tmp_path / "hao.db").exists()
+
+
+class TestMcpApproveRefresh:
+    def _seed_waiting(self, tmp_path: Path, job_id: str) -> JobStore:
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        store.enqueue(TaskSpec(id="rev", title="Rev"), job_id=job_id)
+        waiting = store.update_status(job_id, "waiting_review")
+        write_job_artifacts(
+            store.job_dir(job_id),
+            waiting,
+            summary="MCP summary.",
+            checks=[("unit", True, "ok")],
+        )
+        return store
+
+    def test_approve_refreshes_reports(self, tmp_path: Path) -> None:
+        """MCP approval updates status.json and report.md while preserving summary and checks."""
+        store = self._seed_waiting(tmp_path, "m1")
+        server = McpServer(store)
+        res = server.call_tool("approve_job", {"job_id": "m1"})
+        assert res["isError"] is False
+        payload = json.loads((store.job_dir("m1") / "status.json").read_text(encoding="utf-8"))
+        assert payload["status"] == "completed"
+        assert payload["summary"] == "MCP summary."
+        assert payload["checks"] == [{"name": "unit", "passed": True, "output": "ok"}]
+        report = (store.job_dir("m1") / "report.md").read_text(encoding="utf-8")
+        assert "Status: completed" in report and "MCP summary." in report
+
+    def test_reject_refreshes_reports(self, tmp_path: Path) -> None:
+        """MCP rejection updates status.json and report.md while preserving summary and checks."""
+        store = self._seed_waiting(tmp_path, "m2")
+        server = McpServer(store)
+        res = server.call_tool("approve_job", {"job_id": "m2", "reject": True, "reason": "no"})
+        assert res["isError"] is False
+        payload = json.loads((store.job_dir("m2") / "status.json").read_text(encoding="utf-8"))
+        assert payload["status"] == "failed" and payload["error"] == "no"
+        assert payload["summary"] == "MCP summary."
+        report = (store.job_dir("m2") / "report.md").read_text(encoding="utf-8")
+        assert "Status: failed" in report and "MCP summary." in report
