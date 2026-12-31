@@ -14,6 +14,8 @@ from orchestrator.workers import (
     ApiWorkerAdapter,
     CliWorkerAdapter,
     WorkerResult,
+    _run_tool,
+    _sanitized_env,
     build_worker,
 )
 
@@ -158,7 +160,9 @@ class TestApiWorker:
             return httpx.Response(200, json={"choices": [{"message": msg}]})
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            worker = ApiWorkerAdapter("http://127.0.0.1:4000", "k", http_client=client)
+            worker = ApiWorkerAdapter(
+                "http://127.0.0.1:4000", "k", allow_shell=True, http_client=client
+            )
             result = await worker.run(_make_task(), "try escape", workspace)
 
         assert result.ok is True
@@ -212,14 +216,22 @@ class TestApiWorker:
     async def test_run_shell_strips_secrets(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Removes secret env vars before executing run_shell tool commands."""
+        """Drops dummy credentials and keeps PATH before executing run_shell."""
         monkeypatch.setenv("ROUTER_API_KEY", "secret-val")
+        monkeypatch.setenv("DB_PASSWORD", "db-dummy")
+        monkeypatch.setenv("LANGFUSE_KEY", "trace-dummy")
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
         payloads: list[dict[str, Any]] = []
         replies = [
             _tool_call_msg(
                 "c1",
                 "run_shell",
-                {"command": 'test -z "${ROUTER_API_KEY:-}" && echo clean'},
+                {
+                    "command": (
+                        'test -z "${ROUTER_API_KEY:-}" && test -z "${DB_PASSWORD:-}" '
+                        '&& test -z "${LANGFUSE_KEY:-}" && test -n "${PATH:-}" && echo clean'
+                    )
+                },
             ),
             {"role": "assistant", "content": "done"},
         ]
@@ -229,7 +241,9 @@ class TestApiWorker:
             return httpx.Response(200, json={"choices": [{"message": replies[len(payloads) - 1]}]})
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            worker = ApiWorkerAdapter("http://127.0.0.1:4000", "k", http_client=client)
+            worker = ApiWorkerAdapter(
+                "http://127.0.0.1:4000", "k", allow_shell=True, http_client=client
+            )
             result = await worker.run(_make_task(), "check env", tmp_path)
 
         assert result.ok is True
@@ -290,6 +304,8 @@ class TestCliWorker:
             return _FakeProcess(0, stdout=b"all good\n", stderr=b"")
 
         monkeypatch.setenv("ROUTER_API_KEY", "secret-val")
+        monkeypatch.setenv("DB_PASSWORD", "db-dummy")
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
         monkeypatch.setattr("orchestrator.workers.shutil.which", lambda name: f"/usr/bin/{name}")
         monkeypatch.setattr("orchestrator.workers.asyncio.create_subprocess_exec", fake_exec)
 
@@ -300,6 +316,8 @@ class TestCliWorker:
         assert recorded["cmd"] == ("/usr/bin/hermes", "--", "fix bug")
         assert recorded["cwd"] == tmp_path
         assert "ROUTER_API_KEY" not in recorded["env"]
+        assert "DB_PASSWORD" not in recorded["env"]
+        assert recorded["env"].get("PATH") == "/usr/bin:/bin"
         assert recorded["start_new_session"] is True
 
     async def test_nonzero_exit(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -315,3 +333,21 @@ class TestCliWorker:
         result = await worker.run(_make_task(), "fix bug", tmp_path)
 
         assert result == WorkerResult(ok=False, output="failed hard", turns=1)
+
+
+class TestShellAllowlist:
+    async def test_run_shell_disabled_by_default(self, tmp_path: Path) -> None:
+        """run_shell is blocked unless allow_shell is explicitly enabled."""
+        out = await _run_tool("run_shell", '{"command": "echo hi"}', tmp_path)
+        assert "allow_shell" in out
+        out = await _run_tool("run_shell", '{"command": "echo hi"}', tmp_path, allow_shell=True)
+        assert "exit=0" in out
+
+    def test_env_allowlist(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Child env keeps only allowlisted vars, dropping dummy credentials."""
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        monkeypatch.setenv("DB_PASSWORD", "db-dummy")
+        monkeypatch.setenv("LANGFUSE_KEY", "trace-dummy")
+        env = _sanitized_env()
+        assert env.get("PATH") == "/usr/bin:/bin"
+        assert "DB_PASSWORD" not in env and "LANGFUSE_KEY" not in env

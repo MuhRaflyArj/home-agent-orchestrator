@@ -1,4 +1,10 @@
-"""Pluggable verification check runners for shell, media, and optional browser checks."""
+"""Pluggable verification check runners for shell, media, and optional browser checks.
+
+A check's working directory confines relative paths only; shell checks run as
+the current user with full filesystem access, so cwd gives no isolation.
+Shell access is explicit (kind=shell, ShellCheckRunner(allow_shell=True))
+and subprocess env is allowlisted, not inherited.
+"""
 
 from __future__ import annotations
 
@@ -17,16 +23,12 @@ from urllib.parse import urlparse
 
 from orchestrator.queue.models import CheckSpec
 
-_SECRET_ENV_VARS = (
-    "ROUTER_API_KEY",
-    "PRIMARY_API_KEY",
-    "OPENROUTER_API_KEY",
-    "NTFY_TOKEN",
-)
+# Only these parent vars are inherited by check subprocesses by default.
+_ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL")
 
 
 def _sanitized_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in _SECRET_ENV_VARS}
+    return {name: os.environ[name] for name in _ENV_ALLOWLIST if name in os.environ}
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,11 +78,18 @@ async def _wait_for_output(
 
 
 class ShellCheckRunner:
-    """Run a shell verification command inside the target workspace."""
+    """Run a shell verification command; allow_shell is explicit for trusted tasks."""
+
+    def __init__(self, *, allow_shell: bool = True) -> None:
+        self.allow_shell = allow_shell
 
     async def run(self, spec: CheckSpec, cwd: Path, outputs_dir: Path) -> CheckOutcome:
         """Execute spec.command via a shell subprocess with timeout enforcement."""
         del outputs_dir
+        if not self.allow_shell:
+            return CheckOutcome(
+                spec.name, spec.kind, False, "Shell check disabled; enable allow_shell"
+            )
         if not spec.command:
             return CheckOutcome(spec.name, spec.kind, False, "Shell check requires command")
         try:
@@ -155,6 +164,7 @@ class MediaCheckRunner:
                 "-of",
                 "json",
                 str(target),
+                env=_sanitized_env(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -265,13 +275,15 @@ async def run_checks(
     cwd: Path,
     outputs_dir: Path,
     runners: Mapping[str, CheckRunner] | None = None,
+    *,
+    allow_shell: bool = True,
 ) -> list[CheckOutcome]:
     """Run check specifications sequentially using the configured runner mapping."""
     active_runners: Mapping[str, CheckRunner] = (
         runners
         if runners is not None
         else {
-            "shell": ShellCheckRunner(),
+            "shell": ShellCheckRunner(allow_shell=allow_shell),
             "media": MediaCheckRunner(),
             "browser": BrowserCheckRunner(),
         }

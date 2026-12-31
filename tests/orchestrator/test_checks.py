@@ -63,16 +63,28 @@ class TestShellCheck:
         assert "Timed out" in outcome.summary
 
     async def test_strips_secrets(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Removes secret env vars before executing shell verification commands."""
+        """Drops dummy credentials and keeps PATH before shell verification commands."""
         monkeypatch.setenv("ROUTER_API_KEY", "secret-val")
         monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-val")
+        monkeypatch.setenv("DB_PASSWORD", "db-dummy")
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
         spec = CheckSpec(
             name="env",
             kind="shell",
-            command='test -z "${ROUTER_API_KEY:-}" && test -z "${OPENROUTER_API_KEY:-}"',
+            command=(
+                'test -z "${ROUTER_API_KEY:-}" && test -z "${OPENROUTER_API_KEY:-}" '
+                '&& test -z "${DB_PASSWORD:-}" && test -n "${PATH:-}"'
+            ),
         )
-        outcome = await ShellCheckRunner().run(spec, tmp_path, tmp_path / "out")
+        outcome = await ShellCheckRunner(allow_shell=True).run(spec, tmp_path, tmp_path / "out")
         assert outcome.passed is True
+
+    async def test_shell_disabled(self, tmp_path: Path) -> None:
+        """Shell checks fail cleanly when allow_shell is not enabled."""
+        spec = CheckSpec(name="ok", kind="shell", command="echo hello")
+        outcome = await ShellCheckRunner(allow_shell=False).run(spec, tmp_path, tmp_path / "out")
+        assert outcome.passed is False
+        assert "allow_shell" in outcome.summary
 
 
 class TestMediaCheck:
@@ -107,6 +119,28 @@ class TestMediaCheck:
         outcome = await MediaCheckRunner().run(spec, tmp_path, tmp_path / "out")
         assert outcome.passed is True
         assert "2.50s" in outcome.summary
+
+    async def test_ffprobe_allowlisted_env(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """ffprobe subprocess inherits only allowlisted vars, not dummy credentials."""
+        media = tmp_path / "demo.mp4"
+        media.write_bytes(b"fake")
+        seen: dict[str, object] = {}
+
+        async def fake_exec(*args: object, **kwargs: object) -> _FakeProc:
+            seen["env"] = kwargs["env"]
+            return _FakeProc(b'{"format": {"duration": "1.0"}}', b"", 0)
+
+        monkeypatch.setenv("DB_PASSWORD", "db-dummy")
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        spec = CheckSpec(name="demo", kind="media", target="demo.mp4")
+        outcome = await MediaCheckRunner().run(spec, tmp_path, tmp_path / "out")
+        assert outcome.passed is True
+        assert isinstance(seen["env"], dict)
+        assert "DB_PASSWORD" not in seen["env"]
+        assert seen["env"].get("PATH") == "/usr/bin:/bin"
 
     async def test_ffprobe_missing(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Fails cleanly when ffprobe executable is unavailable."""
