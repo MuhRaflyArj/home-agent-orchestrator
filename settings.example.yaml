@@ -74,5 +74,7 @@ modules:
   remotion:
     enabled: true
     listen: "127.0.0.1:3001"
+    hw_accel: true
+    job_retention_days: 7
   comfyui:
     enabled: true

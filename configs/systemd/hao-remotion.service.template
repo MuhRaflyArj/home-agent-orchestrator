@@ -1,0 +1,17 @@
+[Unit]
+Description=home-agent-orchestrator loopback Remotion render worker
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO_ROOT__/modules/remotion
+EnvironmentFile=__ENV_FILE__
+Environment=REMOTION_LISTEN=__HOST__:__PORT__
+Environment=REMOTION_HW_ACCEL=__HW_ACCEL__
+Environment=REMOTION_JOB_RETENTION_DAYS=__JOB_RETENTION_DAYS__
+ExecStart="__NPM_BIN__" --prefix "__REPO_ROOT__/modules/remotion" run worker
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

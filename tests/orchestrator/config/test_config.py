@@ -41,7 +41,12 @@ class TestTemplates:
         assert data["profiles"]["comfyui"]["path"] == "/upstream/comfyui"
         assert all(isinstance(enabled, bool) for enabled in data["apps"].values())
         assert all(isinstance(enabled, bool) for enabled in data["clients"].values())
-        assert data["modules"]["remotion"] == {"enabled": True, "listen": "127.0.0.1:3001"}
+        assert data["modules"]["remotion"] == {
+            "enabled": True,
+            "listen": "127.0.0.1:3001",
+            "hw_accel": True,
+            "job_retention_days": 7,
+        }
         assert data["modules"]["comfyui"] == {"enabled": True}
 
 
@@ -58,6 +63,8 @@ class TestSettingsConfig:
         assert settings.apps["qdrant"] is False
         assert settings.clients["hermes"] is True
         assert settings.modules.remotion.listen == "127.0.0.1:3001"
+        assert settings.modules.remotion.hw_accel is True
+        assert settings.modules.remotion.job_retention_days == 7
         assert settings.modules.comfyui.enabled is True
 
     @pytest.mark.parametrize(
@@ -78,6 +85,11 @@ class TestSettingsConfig:
 
         with pytest.raises(ValidationError):
             SettingsConfig.model_validate({**base, "modules": {"remotion": {"listen": bad_listen}}})
+
+        with pytest.raises(ValidationError):
+            SettingsConfig.model_validate(
+                {**base, "modules": {"remotion": {"job_retention_days": 0}}}
+            )
 
     def test_unknown_endpoint(self) -> None:
         """Rejects profiles referencing an endpoint not defined in endpoints."""

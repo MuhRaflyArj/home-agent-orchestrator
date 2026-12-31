@@ -98,6 +98,8 @@ class RemotionModuleConfig(BaseModel):
 
     enabled: bool = True
     listen: str = "127.0.0.1:3001"
+    hw_accel: bool = True
+    job_retention_days: int = Field(default=7, ge=1)
 
     @field_validator("listen")
     @classmethod
