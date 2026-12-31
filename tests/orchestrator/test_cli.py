@@ -175,8 +175,15 @@ class TestQueueCli:
 
         store = JobStore(db, jobs_dir)
         store.enqueue(TaskSpec(id="rev", title="Rev"), job_id="j2")
-        store.update_status("j2", "waiting_review")
-        (store.job_dir("j2") / "report.md").write_text("# Report j2\n", encoding="utf-8")
+        waiting = store.update_status("j2", "waiting_review")
+        from orchestrator.report import write_job_artifacts
+
+        write_job_artifacts(
+            store.job_dir("j2"),
+            waiting,
+            summary="Report j2 summary.",
+            checks=[("unit", True, "ok")],
+        )
         (store.job_dir("j2") / "logs" / "worker.log").write_text("log ok\n", encoding="utf-8")
 
         apr = cli_runner.invoke(
@@ -184,11 +191,65 @@ class TestQueueCli:
         )
         assert apr.exit_code == 0 and "completed" in apr.output
 
+        import json as _json
+
+        payload = _json.loads((store.job_dir("j2") / "status.json").read_text(encoding="utf-8"))
+        assert payload["status"] == "completed"
+        assert payload["summary"] == "Report j2 summary."
+        assert payload["checks"] == [{"name": "unit", "passed": True, "output": "ok"}]
+
         rep = cli_runner.invoke(app, ["report", "j2", "--db", str(db), "--jobs-dir", str(jobs_dir)])
-        assert rep.exit_code == 0 and "# Report j2" in rep.output
+        assert rep.exit_code == 0
+        assert "Status: completed" in rep.output
+        assert "Report j2 summary." in rep.output
+        assert "[PASS] unit: ok" in rep.output
 
         logs = cli_runner.invoke(app, ["logs", "j2", "--db", str(db), "--jobs-dir", str(jobs_dir)])
         assert logs.exit_code == 0 and "log ok" in logs.output
+
+
+class TestApproveRefreshCli:
+    def test_reject_refreshes_reports(self, cli_runner: CliRunner, tmp_path: Path) -> None:
+        """CLI rejection updates status.json and report.md while preserving summary and checks."""
+        import json as _json
+
+        from orchestrator.queue import JobStore, TaskSpec
+        from orchestrator.report import write_job_artifacts
+
+        db = tmp_path / "hao.db"
+        jobs_dir = tmp_path / "jobs"
+        store = JobStore(db, jobs_dir)
+        store.enqueue(TaskSpec(id="rev", title="Rev"), job_id="j3")
+        waiting = store.update_status("j3", "waiting_review")
+        write_job_artifacts(
+            store.job_dir("j3"),
+            waiting,
+            summary="Needs rework.",
+            checks=[("lint", False, "1 error")],
+        )
+
+        res = cli_runner.invoke(
+            app,
+            [
+                "approve",
+                "j3",
+                "--reject",
+                "--reason",
+                "bad",
+                "--db",
+                str(db),
+                "--jobs-dir",
+                str(jobs_dir),
+            ],
+        )
+        assert res.exit_code == 0 and "failed" in res.output
+        payload = _json.loads((store.job_dir("j3") / "status.json").read_text(encoding="utf-8"))
+        assert payload["status"] == "failed" and payload["error"] == "bad"
+        assert payload["summary"] == "Needs rework."
+        assert payload["checks"] == [{"name": "lint", "passed": False, "output": "1 error"}]
+        report = (store.job_dir("j3") / "report.md").read_text(encoding="utf-8")
+        assert "Status: failed" in report and "Needs rework." in report
+        assert "[FAIL] lint: 1 error" in report
 
 
 class TestSyncConfigsCli:
