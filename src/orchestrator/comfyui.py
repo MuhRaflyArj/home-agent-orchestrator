@@ -10,13 +10,12 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 import yaml
 from dotenv import dotenv_values
 
-from orchestrator.config import SettingsConfig, load_settings, parse_loopback_listen
+from orchestrator.config import SettingsConfig, load_settings, validate_loopback_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMFYUI_DIR = REPO_ROOT / "modules" / "comfyui"
@@ -41,14 +40,6 @@ class ComfyResult:
     prompt_id: str
     outputs: list[ComfyOutput]
     saved_files: list[Path]
-
-
-def _validate_loopback_http_url(url: str) -> str:
-    parsed = urlparse(url.strip())
-    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port is None:
-        raise ValueError(f"Router URL must be strictly http://127.0.0.1:<port>, got {url!r}")
-    parse_loopback_listen(f"{parsed.hostname}:{parsed.port}")
-    return f"http://{parsed.hostname}:{parsed.port}"
 
 
 def list_workflows(workflows_dir: Path = WORKFLOWS_DIR) -> list[str]:
@@ -240,9 +231,8 @@ class ComfyUIClient:
                 resolved_key = os.environ.get(endpoint.api_key_env)
             return cls(f"{root}{profile.path}", api_key=resolved_key, client=client)
 
-        target_router = _validate_loopback_http_url(
-            router_url or f"http://{settings.router.listen}"
-        )
+        # Discard path: the router origin is combined with /upstream/comfyui below.
+        target_router = validate_loopback_url(router_url or f"http://{settings.router.listen}")
         resolved_key = api_key if api_key is not None else os.environ.get("ROUTER_API_KEY")
         return cls(f"{target_router}/upstream/comfyui", api_key=resolved_key, client=client)
 
@@ -366,7 +356,7 @@ def check_live(
     client: httpx.Client | None = None,
 ) -> list[str]:
     """Verify unauthenticated 401 and authenticated /upstream/comfyui/system_stats."""
-    checked_url = _validate_loopback_http_url(router_url)
+    checked_url = validate_loopback_url(router_url)
     settings_cfg = load_settings(settings_path)
     env_map: dict[str, str] = {}
     if env_file.is_file():

@@ -10,7 +10,6 @@ import sqlite3
 import sys
 from pathlib import Path
 from typing import Any, TextIO, cast, get_args
-from urllib.parse import urlparse
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -21,7 +20,7 @@ from orchestrator.comfyui import (
     list_workflows,
     load_workflow,
 )
-from orchestrator.config import parse_loopback_listen
+from orchestrator.config import validate_loopback_url
 from orchestrator.queue import JobStatus, JobStore, load_task_spec
 
 _MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -127,14 +126,6 @@ _TOOLS: list[dict[str, Any]] = [
 _VALID_STATUSES = frozenset(get_args(JobStatus))
 
 
-def _validate_loopback_http_url(url: str) -> str:
-    parsed = urlparse(url.strip())
-    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port is None:
-        raise ValueError(f"Service URL must be strictly http://127.0.0.1:<port>, got {url!r}")
-    parse_loopback_listen(f"{parsed.hostname}:{parsed.port}")
-    return f"http://{parsed.hostname}:{parsed.port}"
-
-
 def _text_result(data: Any, *, is_error: bool = False) -> dict[str, Any]:
     text = data if isinstance(data, str) else json.dumps(data)
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
@@ -167,7 +158,8 @@ class McpServer:
         *,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        base_url = _validate_loopback_http_url(self.remotion_url)
+        # Discard path: the origin is combined with the requested path below.
+        base_url = validate_loopback_url(self.remotion_url)
         token = os.environ.get("ROUTER_API_KEY", "").strip()
         if not token:
             raise ValueError("Missing required secret environment variable: ROUTER_API_KEY")
@@ -322,7 +314,8 @@ class McpServer:
                     if arguments.get("height") is not None
                     else None,
                 )
-                base_router = _validate_loopback_http_url(self.router_url)
+                # Discard path: the origin is combined with /upstream/comfyui below.
+                base_router = validate_loopback_url(self.router_url)
                 token = os.environ.get("ROUTER_API_KEY", "").strip()
                 if not token:
                     return _text_result(

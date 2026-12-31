@@ -5,22 +5,13 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
-from urllib.parse import urlparse
 
 import httpx
 from dotenv import load_dotenv
 
-from orchestrator.config import load_settings, parse_loopback_listen
+from orchestrator.config import load_settings, validate_loopback_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-def _validate_loopback_url(url: str) -> str:
-    parsed = urlparse(url)
-    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port is None:
-        raise ValueError(f"Router URL must be strictly http://127.0.0.1:<port>, got {url!r}")
-    parse_loopback_listen(f"{parsed.hostname}:{parsed.port}")
-    return url.rstrip("/")
 
 
 def check_router(
@@ -32,7 +23,8 @@ def check_router(
     client: httpx.Client | None = None,
 ) -> list[str]:
     """Run read-only loopback checks without ever calling paid cloud APIs."""
-    base_url = _validate_loopback_url(router_url)
+    # keep_path: a service prefix (if any) is preserved for the appended probes.
+    base_url = validate_loopback_url(router_url, keep_path=True)
     settings_cfg = load_settings(settings_path)
     if env_file.is_file():
         load_dotenv(env_file, override=False)
@@ -71,7 +63,10 @@ def check_router(
 
         if live_local and "primary" in settings_cfg.endpoints:
             primary_cfg = settings_cfg.endpoints["primary"]
-            primary_url = _validate_loopback_url(primary_cfg.base_url.removesuffix("/v1"))
+            # keep_path: preserve any endpoint prefix before the appended /v1/models.
+            primary_url = validate_loopback_url(
+                primary_cfg.base_url.removesuffix("/v1"), keep_path=True
+            )
             primary_key = (
                 os.environ.get(primary_cfg.api_key_env) if primary_cfg.api_key_env else None
             )

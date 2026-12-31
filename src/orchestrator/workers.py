@@ -11,11 +11,10 @@ import signal
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
-from urllib.parse import urlparse
 
 import httpx
 
-from orchestrator.config import parse_loopback_listen
+from orchestrator.config import validate_loopback_url
 from orchestrator.queue.models import TaskSpec, WorkerKind
 
 CliBinary = Literal["opencode", "hermes"]
@@ -120,15 +119,6 @@ def _resolve_in_workspace(cwd: Path, rel_path: str) -> Path:
     return target
 
 
-def _validate_router_url(router_url: str) -> str:
-    """Validate that router_url strictly targets http://127.0.0.1:<port>."""
-    parsed = urlparse(router_url.strip())
-    if parsed.scheme != "http":
-        raise ValueError(f"Router URL must use http://127.0.0.1:<port>, got {router_url!r}")
-    host, port = parse_loopback_listen(parsed.netloc)
-    return f"http://{host}:{port}"
-
-
 def _format_streams(stdout: bytes, stderr: bytes) -> str:
     """Combine decoded stdout and stderr into a single capped string."""
     parts = [
@@ -216,7 +206,8 @@ class ApiWorkerAdapter:
     ) -> None:
         if max_turns < 1:
             raise ValueError(f"max_turns must be >= 1, got {max_turns}")
-        self.router_url = _validate_router_url(router_url)
+        # Discard path: the origin is combined with /v1/chat/completions below.
+        self.router_url = validate_loopback_url(router_url)
         self.api_key = api_key
         self.max_turns = max_turns
         self._http_client = http_client
