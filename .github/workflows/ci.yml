@@ -65,6 +65,9 @@ jobs:
       - name: Validate Docker Compose apps
         run: ./scripts/checks/apps.sh --settings settings.example.yaml --all
 
+      - name: Validate ComfyUI manifest and workflows
+        run: ./scripts/checks/comfyui.sh
+
       - name: Guard against tracked secrets or private files
         run: |
           bad="$(git ls-files '.env' '**/.env' '*.env.local' '**/*.env.local' 'settings.yaml' '**/settings.yaml' 'AGENTS.md' 'agents/')"

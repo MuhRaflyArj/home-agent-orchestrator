@@ -30,7 +30,49 @@ class TestMcpProtocol:
             "approve_job",
             "render_video",
             "get_render_status",
+            "list_comfyui_workflows",
+            "run_comfyui_workflow",
         }
+
+    def test_comfyui_tools(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Lists bundled workflows and submits overridden ComfyUI prompts via loopback router."""
+        monkeypatch.setenv("ROUTER_API_KEY", "mcp-comfy-secret")
+        captured: list[dict[str, object]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.headers["authorization"] == "Bearer mcp-comfy-secret"
+            if request.method == "POST" and request.url.path == "/upstream/comfyui/prompt":
+                body = json.loads(request.content)
+                captured.append(body)
+                return httpx.Response(200, json={"prompt_id": "cid-42"})
+            return httpx.Response(404)
+
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            server = McpServer(store, http_client=client)
+            listed = server.call_tool("list_comfyui_workflows", {})
+            assert listed["isError"] is False
+            wf_names = json.loads(listed["content"][0]["text"])
+            assert "image/txt2img_basic.json" in wf_names
+
+            run_res = server.call_tool(
+                "run_comfyui_workflow",
+                {
+                    "workflow_name": "image/txt2img_basic.json",
+                    "prompt": "sunlit lab",
+                    "steps": 10,
+                },
+            )
+            assert run_res["isError"] is False
+            assert json.loads(run_res["content"][0]["text"]) == {
+                "prompt_id": "cid-42",
+                "status": "submitted",
+            }
+        assert len(captured) == 1
+        prompt_obj = captured[0]["prompt"]
+        assert isinstance(prompt_obj, dict)
+        assert prompt_obj["2"]["inputs"]["text"] == "sunlit lab"
+        assert prompt_obj["5"]["inputs"]["steps"] == 10
 
     def test_remotion_tools(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Submits storyboards and polls render status against the loopback Remotion worker."""
@@ -181,7 +223,7 @@ class TestMcpHttp:
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
             )
             assert ok.status_code == 200
-            assert len(ok.json()["result"]["tools"]) == 7
+            assert len(ok.json()["result"]["tools"]) == 9
 
     def test_cli_non_loopback(self, cli_runner: CliRunner, tmp_path: Path) -> None:
         """Refuses to start MCP HTTP transport on non-loopback host."""
