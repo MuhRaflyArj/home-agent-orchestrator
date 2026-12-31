@@ -13,14 +13,24 @@ from orchestrator.queue.models import (
     load_task_spec,
     validate_safe_id,
 )
-from orchestrator.queue.store import JobStore
+from orchestrator.queue.store import (
+    ClaimOutcome,
+    ClaimResult,
+    JobStore,
+    PrerequisiteCheck,
+    PrerequisiteState,
+)
 
 __all__ = [
     "CheckKind",
     "CheckSpec",
+    "ClaimOutcome",
+    "ClaimResult",
     "JobRecord",
     "JobStatus",
     "JobStore",
+    "PrerequisiteCheck",
+    "PrerequisiteState",
     "QueueEntry",
     "QueueSpec",
     "TaskSpec",

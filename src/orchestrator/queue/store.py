@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from collections import deque
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from orchestrator.queue.models import (
     JobRecord,
@@ -17,6 +19,27 @@ from orchestrator.queue.models import (
     WorkerKind,
     validate_safe_id,
 )
+
+PrerequisiteState = Literal["ready", "pending", "blocked"]
+ClaimOutcome = Literal["claimed", "pending", "blocked", "not_queued"]
+
+
+@dataclass(frozen=True, slots=True)
+class PrerequisiteCheck:
+    """Classification of a job's dependency prerequisites."""
+
+    state: PrerequisiteState
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimResult:
+    """Atomic result of attempting to claim a job for execution."""
+
+    job: JobRecord
+    outcome: ClaimOutcome
+    reason: str | None = None
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -57,6 +80,40 @@ def _row_to_record(row: sqlite3.Row) -> JobRecord:
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
     )
+
+
+def _prerequisite_block_reason(rec: JobRecord, by_id: dict[str, JobRecord]) -> str | None:
+    """Return why rec is blocked by missing/failed/blocked deps or ancestors, else None."""
+    queue: deque[str] = deque(rec.depends_on)
+    visited: set[str] = {rec.job_id}
+    while queue:
+        dep_id = queue.popleft()
+        if dep_id in visited:
+            continue
+        visited.add(dep_id)
+        dep = by_id.get(dep_id)
+        if dep is None:
+            return f"Missing dependency: {dep_id}"
+        if dep.status in ("failed", "blocked"):
+            return f"Dependency failed or blocked: {dep_id} ({dep.status})"
+        if dep.status != "completed":
+            queue.extend(dep.depends_on)
+    return None
+
+
+def _evaluate_prerequisites(rec: JobRecord, by_id: dict[str, JobRecord]) -> PrerequisiteCheck:
+    """Classify rec's prerequisites as ready, pending, or permanently blocked."""
+    block_reason = _prerequisite_block_reason(rec, by_id)
+    if block_reason is not None:
+        return PrerequisiteCheck(state="blocked", reason=block_reason)
+    for dep in rec.depends_on:
+        status = by_id[dep].status
+        if status != "completed":
+            return PrerequisiteCheck(
+                state="pending",
+                reason=f"Dependency not completed: {dep} ({status})",
+            )
+    return PrerequisiteCheck(state="ready")
 
 
 def _has_cycle(graph: dict[str, tuple[str, ...]]) -> bool:
@@ -196,14 +253,8 @@ class JobStore:
                 for rec in records:
                     if rec.status != "queued":
                         continue
-                    missing = [d for d in rec.depends_on if d not in by_id]
-                    dep_states = [by_id[d].status for d in rec.depends_on if d in by_id]
-                    if missing or any(s in ("failed", "blocked") for s in dep_states):
-                        reason = (
-                            f"Missing dependency: {missing[0]}"
-                            if missing
-                            else "Dependency failed or blocked"
-                        )
+                    reason = _prerequisite_block_reason(rec, by_id)
+                    if reason is not None:
                         now = _now_iso()
                         conn.execute(
                             "UPDATE jobs SET status = 'blocked', error = ?, updated_at = ? "
@@ -221,6 +272,70 @@ class JobStore:
                 if all(d in by_id and by_id[d].status == "completed" for d in rec.depends_on):
                     return rec
         return None
+
+    def check_prerequisites(self, job_id: str) -> PrerequisiteCheck:
+        """Classify job_id's prerequisites as ready, pending, or blocked."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT * FROM jobs ORDER BY created_at, rowid").fetchall()
+        by_id = {str(r["job_id"]): _row_to_record(r) for r in rows}
+        rec = by_id.get(job_id)
+        if rec is None:
+            raise KeyError(f"Unknown job: {job_id!r}")
+        return _evaluate_prerequisites(rec, by_id)
+
+    def claim_for_run(self, job_id: str) -> ClaimResult:
+        """Atomically check prerequisites and transition a queued job to running or blocked."""
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute("SELECT * FROM jobs ORDER BY created_at, rowid").fetchall()
+                by_id = {str(r["job_id"]): _row_to_record(r) for r in rows}
+                rec = by_id.get(job_id)
+                if rec is None:
+                    raise KeyError(f"Unknown job: {job_id!r}")
+
+                if rec.status != "queued":
+                    conn.rollback()
+                    return ClaimResult(
+                        job=rec,
+                        outcome="not_queued",
+                        reason=f"Job is {rec.status}",
+                    )
+
+                check = _evaluate_prerequisites(rec, by_id)
+                if check.state == "pending":
+                    conn.rollback()
+                    return ClaimResult(job=rec, outcome="pending", reason=check.reason)
+
+                now = _now_iso()
+                if check.state == "blocked":
+                    conn.execute(
+                        "UPDATE jobs SET status = 'blocked', error = ?, updated_at = ? "
+                        "WHERE job_id = ?",
+                        (check.reason, now, job_id),
+                    )
+                    updated = conn.execute(
+                        "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+                    ).fetchone()
+                    conn.commit()
+                    return ClaimResult(
+                        job=_row_to_record(updated),
+                        outcome="blocked",
+                        reason=check.reason,
+                    )
+
+                conn.execute(
+                    "UPDATE jobs "
+                    "SET status = 'running', attempts = attempts + 1, error = NULL, updated_at = ? "
+                    "WHERE job_id = ?",
+                    (now, job_id),
+                )
+                updated = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+                conn.commit()
+                return ClaimResult(job=_row_to_record(updated), outcome="claimed")
+            except Exception:
+                conn.rollback()
+                raise
 
     def update_status(
         self,
