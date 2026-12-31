@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 from orchestrator.cli import app
 from orchestrator.config import SettingsConfig
 from orchestrator.queue import CheckSpec, JobStore, TaskSpec
-from orchestrator.review import notify_ntfy, run_automated_review
+from orchestrator.review import ReviewDecision, notify_ntfy, run_automated_review
 from orchestrator.runner import execute_job
 from orchestrator.workers import WorkerResult
 
@@ -72,12 +72,12 @@ class TestAutomatedReview:
         """Approves at the 0.9 threshold and sends below it to human review."""
         task = TaskSpec(id="t-thr", title="Demo", decision_profile="decision-gate")
 
-        async def run_with(noul: float) -> bool:
+        async def run_with(noul: float) -> ReviewDecision:
             def handler(_request: httpx.Request) -> httpx.Response:
                 return httpx.Response(200, json={"answers": {"approved": {"noul": noul}}})
 
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                decision = await run_automated_review(
+                return await run_automated_review(
                     task,
                     "http://127.0.0.1:4000",
                     "key",
@@ -85,17 +85,24 @@ class TestAutomatedReview:
                     checks_summary="y",
                     http_client=client,
                 )
-            return decision.approved
 
-        assert await run_with(0.9) is True
-        assert await run_with(0.89) is False
+        ok = await run_with(0.9)
+        assert ok.approved is True
+        assert ok.source == "decision-gate"
+        low = await run_with(0.89)
+        assert low.approved is False
+        assert low.source == "decision-gate"
+        assert low.reason
 
     async def test_decision_gate_malformed(self) -> None:
         """Sends malformed System One replies to human review."""
         task = TaskSpec(id="t-mal", title="Demo", decision_profile="decision-gate")
         for body in (
             {"approved": True},
+            {"answers": None},
             {"answers": {"approved": {"noul": "high"}}},
+            {"answers": {"approved": {"noul": True}}},
+            {"answers": {"approved": {"noul": -0.1}}},
             {"answers": {"approved": {"noul": 1.5}}},
             {"answers": {}},
         ):
@@ -143,7 +150,7 @@ class TestAutomatedReview:
         assert decision.reason == "needs test"
 
     async def test_string_false_verdict(self) -> None:
-        """Treats string 'false' as rejected for both supervisor and decision-gate."""
+        """Rejects supervisor string 'false' and legacy decision-gate {'approved': 'false'}."""
         sup_task = TaskSpec(id="s1", title="Demo", decision_profile=None)
 
         def sup_handler(_request: httpx.Request) -> httpx.Response:
@@ -180,6 +187,8 @@ class TestAutomatedReview:
                 http_client=client,
             )
         assert decision.approved is False
+        assert decision.source == "decision-gate"
+        assert "malformed" in decision.reason
 
     async def test_invalid_json_response(self) -> None:
         """Returns rejected decision when review endpoint returns invalid JSON."""

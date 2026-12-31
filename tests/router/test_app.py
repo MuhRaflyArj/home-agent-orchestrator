@@ -141,7 +141,14 @@ class TestRouterRoutes:
                 await client.post("/v1/rerank", headers=headers, json={"query": "q"})
             ).status_code == 200
             assert (
-                await client.post("/v1/systemone", headers=headers, json={"questions": []})
+                await client.post(
+                    "/v1/systemone",
+                    headers=headers,
+                    json={
+                        "state": {"screen": "ok"},
+                        "questions": {"approved": {"type": "noul", "instructions": "Pass?"}},
+                    },
+                )
             ).status_code == 200
             tts = await client.post("/v1/audio/speech", headers=headers, json={"input": "hi"})
             assert tts.status_code == 200 and tts.content == b"WAV"

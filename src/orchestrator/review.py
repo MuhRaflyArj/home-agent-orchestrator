@@ -130,7 +130,7 @@ async def run_automated_review(
                     "questions": {
                         "approved": {
                             "type": "noul",
-                            "instructions": ("Did the task pass checks and meet requirements?"),
+                            "instructions": "Did the task pass checks and meet requirements?",
                         }
                     },
                 },
