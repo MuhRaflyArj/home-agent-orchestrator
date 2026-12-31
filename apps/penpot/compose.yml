@@ -42,7 +42,7 @@ services:
       - no-new-privileges:true
     environment:
       PENPOT_SECRET_KEY: "${PENPOT_SECRET_KEY:-}"
-      PENPOT_FLAGS: "${PENPOT_FLAGS:-disable-registration enable-login-with-password disable-email-verification disable-secure-session-cookies}"
+      PENPOT_FLAGS: "${PENPOT_FLAGS:-disable-registration enable-login-with-password disable-email-verification disable-secure-session-cookies disable-admin-console enable-mcp}"
       PENPOT_PUBLIC_URI: "${PENPOT_PUBLIC_URI:-http://127.0.0.1:9001}"
       PENPOT_DATABASE_URI: "postgresql://penpot-postgres/${PENPOT_POSTGRES_DB:-penpot}"
       PENPOT_DATABASE_USERNAME: "${PENPOT_POSTGRES_USER:-penpot}"
@@ -67,6 +67,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
+      PENPOT_SECRET_KEY: "${PENPOT_SECRET_KEY:-}"
       PENPOT_PUBLIC_URI: http://penpot-frontend:8080
       PENPOT_REDIS_URI: "redis://penpot-valkey/0"
     depends_on:
@@ -84,7 +85,7 @@ services:
     ports:
       - "127.0.0.1:9001:8080"
     environment:
-      PENPOT_FLAGS: "${PENPOT_FLAGS:-disable-registration enable-login-with-password disable-email-verification disable-secure-session-cookies}"
+      PENPOT_FLAGS: "${PENPOT_FLAGS:-disable-registration enable-login-with-password disable-email-verification disable-secure-session-cookies disable-admin-console enable-mcp}"
       PENPOT_BACKEND_URI: http://penpot-backend:6060
       PENPOT_EXPORTER_URI: http://penpot-exporter:6061
     depends_on:
@@ -98,7 +99,7 @@ services:
 
   penpot-mcp:
     profiles: ["penpot"]
-    image: "${PENPOT_MCP_IMAGE:-sebathi/penpot-mcp-docker:latest}"
+    image: "${PENPOT_MCP_IMAGE:-penpotapp/mcp:latest}"
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -114,6 +115,7 @@ services:
       PENPOT_MCP_WEBSOCKET_PORT: "4402"
       PENPOT_MCP_REMOTE_MODE: "true"
     networks:
+      - penpot-internal
       - penpot-mcp
 
 volumes:
