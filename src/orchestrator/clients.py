@@ -311,6 +311,38 @@ def build_obsidian_config(settings: SettingsConfig) -> dict[str, Any]:
     }
 
 
+def _hermes_dry_run_preview(data: dict[str, Any]) -> str:
+    """Render only HAO-managed Hermes sections, omitting existing user settings."""
+    preview: dict[str, Any] = {}
+    if "model" in data:
+        preview["model"] = data["model"]
+    mcp_servers = data.get("mcp_servers")
+    if isinstance(mcp_servers, dict):
+        managed = {key: mcp_servers[key] for key in _MANAGED_MCP_KEYS if key in mcp_servers}
+        if managed:
+            preview["mcp_servers"] = managed
+    return yaml.safe_dump(preview, sort_keys=False, default_flow_style=False)
+
+
+def _opencode_dry_run_preview(data: dict[str, Any]) -> str:
+    """Render only HAO-managed OpenCode sections, omitting existing user settings."""
+    preview: dict[str, Any] = {}
+    for key in ("$schema", "model"):
+        if key in data:
+            preview[key] = data[key]
+    if data.get("small_model") == "hao/chat-default":
+        preview["small_model"] = data["small_model"]
+    providers = data.get("provider")
+    if isinstance(providers, dict) and "hao" in providers:
+        preview["provider"] = {"hao": providers["hao"]}
+    mcp = data.get("mcp")
+    if isinstance(mcp, dict):
+        managed = {key: mcp[key] for key in _MANAGED_MCP_KEYS if key in mcp}
+        if managed:
+            preview["mcp"] = managed
+    return json.dumps(preview, indent=2) + "\n"
+
+
 def sync_client_configs(
     settings: SettingsConfig,
     *,
@@ -322,7 +354,11 @@ def sync_client_configs(
     only: set[str] | None = None,
     dry_run: bool = False,
 ) -> list[SyncFileResult]:
-    """Render and idempotently write configs for enabled host clients."""
+    """Render and idempotently write configs for enabled host clients.
+
+    Dry-run previews show only HAO-managed changes, with secrets omitted,
+    so existing user settings and credentials are never printed.
+    """
     if only is not None:
         unknown = sorted(only - set(SUPPORTED_CLIENTS))
         if unknown:
@@ -348,9 +384,13 @@ def sync_client_configs(
 
         if client == "hermes":
             config_path = resolved_hermes_dir / "config.yaml"
-            existing_yaml = _load_existing_yaml(config_path)
+            hermes_config = build_hermes_config(
+                settings,
+                repo_root=repo_root,
+                existing=_load_existing_yaml(config_path),
+            )
             rendered_yaml = yaml.safe_dump(
-                build_hermes_config(settings, repo_root=repo_root, existing=existing_yaml),
+                hermes_config,
                 sort_keys=False,
                 default_flow_style=False,
             )
@@ -359,7 +399,7 @@ def sync_client_configs(
                     client="hermes",
                     path=config_path,
                     status=_write_if_changed(config_path, rendered_yaml, dry_run=dry_run),
-                    preview=rendered_yaml,
+                    preview=(_hermes_dry_run_preview(hermes_config) if dry_run else rendered_yaml),
                 )
             )
 
@@ -390,14 +430,12 @@ def sync_client_configs(
             )
 
         elif client == "opencode":
-            existing_json = _load_existing_json(resolved_opencode_path)
-            rendered_json = (
-                json.dumps(
-                    build_opencode_config(settings, repo_root=repo_root, existing=existing_json),
-                    indent=2,
-                )
-                + "\n"
+            opencode_config = build_opencode_config(
+                settings,
+                repo_root=repo_root,
+                existing=_load_existing_json(resolved_opencode_path),
             )
+            rendered_json = json.dumps(opencode_config, indent=2) + "\n"
             results.append(
                 SyncFileResult(
                     client="opencode",
@@ -407,7 +445,9 @@ def sync_client_configs(
                         rendered_json,
                         dry_run=dry_run,
                     ),
-                    preview=rendered_json,
+                    preview=(
+                        _opencode_dry_run_preview(opencode_config) if dry_run else rendered_json
+                    ),
                 )
             )
 
