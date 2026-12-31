@@ -115,6 +115,8 @@ async function readStatus(
       typeof record !== "object" ||
       record.job_id !== jobId ||
       !["queued", "running", "completed", "failed"].includes(record.status) ||
+      typeof record.created_at !== "string" ||
+      typeof record.updated_at !== "string" ||
       typeof record.output_path !== "string"
     ) {
       return null;

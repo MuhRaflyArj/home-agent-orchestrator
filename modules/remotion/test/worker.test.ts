@@ -197,6 +197,128 @@ describe("createWorkerApp restart persistence", () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("skips malformed status.json missing created_at when listing renders", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "hao-worker-malformed-"));
+    const headers = { authorization: "Bearer worker-secret" };
+    const app = createWorkerApp({
+      apiKey: "worker-secret",
+      jobsDir: tmpDir,
+      retentionDays: 7,
+    });
+    try {
+      const badDir = path.join(tmpDir, "bad-missing-created");
+      await fs.mkdir(badDir, { recursive: true });
+      await fs.writeFile(
+        path.join(badDir, "status.json"),
+        JSON.stringify({
+          job_id: "bad-missing-created",
+          status: "completed",
+          updated_at: "2026-12-31T00:00:00Z",
+          output_path: path.join(badDir, "output.mp4"),
+        }),
+      );
+
+      const badUpdatedDir = path.join(tmpDir, "bad-updated-type");
+      await fs.mkdir(badUpdatedDir, { recursive: true });
+      await fs.writeFile(
+        path.join(badUpdatedDir, "status.json"),
+        JSON.stringify({
+          job_id: "bad-updated-type",
+          status: "completed",
+          created_at: "2026-12-31T00:00:00Z",
+          updated_at: 12345,
+          output_path: path.join(badUpdatedDir, "output.mp4"),
+        }),
+      );
+
+      const goodDir = path.join(tmpDir, "good-job");
+      await fs.mkdir(goodDir, { recursive: true });
+      await fs.writeFile(
+        path.join(goodDir, "status.json"),
+        JSON.stringify({
+          job_id: "good-job",
+          status: "completed",
+          created_at: "2026-12-31T00:00:00Z",
+          updated_at: "2026-12-31T00:00:00Z",
+          output_path: path.join(goodDir, "output.mp4"),
+        }),
+      );
+
+      const list = await app.inject({ method: "GET", url: "/renders", headers });
+      assert.equal(list.statusCode, 200);
+      const jobs = list.json().jobs as Array<{ job_id: string }>;
+      assert.deepEqual(
+        jobs.map((j) => j.job_id),
+        ["good-job"],
+      );
+    } finally {
+      await app.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("persists failed jobs across restart for list and detail endpoints", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "hao-worker-failed-"));
+    const headers = { authorization: "Bearer worker-secret" };
+    const makeApp = () =>
+      createWorkerApp({
+        apiKey: "worker-secret",
+        jobsDir: tmpDir,
+        retentionDays: 7,
+        runPipelineFn: async () => {
+          throw new Error("render boom");
+        },
+      });
+    try {
+      const first = makeApp();
+      const created = await first.inject({
+        method: "POST",
+        url: "/renders",
+        headers,
+        payload: { title: "Demo", scenes: [{ title: "S1" }] },
+      });
+      assert.equal(created.statusCode, 202);
+      const id = created.json().job_id as string;
+
+      let failed = false;
+      for (let i = 0; i < 50; i += 1) {
+        const resp = await first.inject({ method: "GET", url: `/renders/${id}`, headers });
+        if (resp.statusCode === 200 && resp.json().status === "failed") {
+          failed = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(failed, true);
+      await first.close();
+
+      const second = makeApp();
+      try {
+        const list = await second.inject({ method: "GET", url: "/renders", headers });
+        assert.equal(list.statusCode, 200);
+        const listed = list.json().jobs as Array<{
+          job_id: string;
+          status: string;
+          error?: string;
+        }>;
+        const entry = listed.find((j) => j.job_id === id);
+        assert.ok(entry);
+        assert.equal(entry.status, "failed");
+        assert.equal(entry.error, "render boom");
+
+        const single = await second.inject({ method: "GET", url: `/renders/${id}`, headers });
+        assert.equal(single.statusCode, 200);
+        assert.equal(single.json().job_id, id);
+        assert.equal(single.json().status, "failed");
+        assert.equal(single.json().error, "render boom");
+      } finally {
+        await second.close();
+      }
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("pruneExpiredJobs", () => {
