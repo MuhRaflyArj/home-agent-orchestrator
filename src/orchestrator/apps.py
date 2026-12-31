@@ -266,11 +266,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
         for profile in profiles:
             for var_name in REQUIRED_PROFILE_SECRETS.get(profile, ()):
                 val = env_map.get(var_name, "").strip()
-                if (
-                    not val
-                    or (val.startswith("<") and val.endswith(">"))
-                    or val == "replace-in-env"
-                ):
+                if not val or (val.startswith("<") and val.endswith(">")):
                     raise RuntimeError(
                         f"Missing or placeholder secret for profile {profile!r}: {var_name}"
                     )

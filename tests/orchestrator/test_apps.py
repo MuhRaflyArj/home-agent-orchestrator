@@ -297,12 +297,7 @@ class TestAppsCli:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         """Rejects live install when a profile secret is missing or placeholder."""
-        apps_dir = tmp_path / "apps"
-        svc_dir = apps_dir / "searxng"
-        svc_dir.mkdir(parents=True)
-        (svc_dir / "compose.yml").write_text("services: {}\n", encoding="utf-8")
-        monkeypatch.setattr("orchestrator.apps.APPS_DIR", apps_dir)
-        monkeypatch.setattr("orchestrator.apps.COMPOSE_FILE", apps_dir / "docker-compose.yml")
+        _make_fake_apps(tmp_path, monkeypatch, "searxng")
         monkeypatch.setenv("ROUTER_API_KEY", "test-key")
         monkeypatch.setenv("ROUTER_DOCKER_URL", "https://rig.example.ts.net")
         monkeypatch.setenv("SEARXNG_SECRET", "<secret_here>")

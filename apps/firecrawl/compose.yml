@@ -51,13 +51,11 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    mem_limit: 2g
-    pids_limit: 256
     environment:
       PORT: "3000"
       BLOCK_MEDIA: "true"
     networks:
-      - firecrawl-playwright
+      - hao-apps
 
   firecrawl-api:
     profiles: ["firecrawl"]
@@ -65,7 +63,6 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    mem_limit: 2g
     ports:
       - "127.0.0.1:3002:3002"
     environment:
@@ -97,7 +94,6 @@ services:
         condition: service_started
     networks:
       - firecrawl-internal
-      - firecrawl-playwright
       - hao-apps
 
 volumes:
@@ -107,8 +103,6 @@ volumes:
 networks:
   firecrawl-internal:
     internal: true
-  firecrawl-playwright:
-    driver: bridge
   hao-apps:
     name: hao-apps
     driver: bridge
