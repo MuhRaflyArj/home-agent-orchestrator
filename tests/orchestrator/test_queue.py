@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from typer.testing import CliRunner
 
+from orchestrator.cli import app
 from orchestrator.queue import JobStore, TaskSpec, load_task_spec
 
 
@@ -52,21 +54,69 @@ class TestTaskSchemas:
         with pytest.raises(ValueError, match="Invalid YAML"):
             load_task_spec(path)
 
-    def test_retired_fields_warn_then_reject(self, tmp_path: Path) -> None:
-        """Warns about retired retry fields before rejecting them, keeping depends_on."""
-        with pytest.warns(DeprecationWarning, match="max_retries"), pytest.raises(ValidationError):
+    def test_retired_fields_rejected_with_guidance(self, tmp_path: Path) -> None:
+        """Rejects retired retry fields with explicit migration guidance, keeping depends_on."""
+        with pytest.raises(ValidationError) as retries_exc:
             TaskSpec.model_validate(
                 {"id": "a", "title": "A", "max_retries": 3, "depends_on": ["pre"]}
             )
+        retries_msg = str(retries_exc.value)
+        assert "max_retries" in retries_msg
+        assert "removed" in retries_msg
+        assert "no longer enforced" in retries_msg
+        assert "remove them from task.yaml" in retries_msg
+        assert "depends_on remains supported" in retries_msg
+
         path = tmp_path / "task.yaml"
         path.write_text("id: a\ntitle: A\nmax_review_rounds: 2\n", encoding="utf-8")
-        with (
-            pytest.warns(DeprecationWarning, match="max_review_rounds"),
-            pytest.raises(ValidationError),
-        ):
+        with pytest.raises(ValidationError) as review_exc:
             load_task_spec(path)
+        review_msg = str(review_exc.value)
+        assert "max_review_rounds" in review_msg
+        assert "removed" in review_msg
+        assert "no longer enforced" in review_msg
+        assert "remove them from task.yaml" in review_msg
+        assert "depends_on remains supported" in review_msg
+
+        with pytest.raises(ValidationError) as both_exc:
+            TaskSpec.model_validate(
+                {"id": "a", "title": "A", "max_retries": 1, "max_review_rounds": 2}
+            )
+        both_msg = str(both_exc.value)
+        assert "max_retries, max_review_rounds" in both_msg
+        assert "removed" in both_msg
+        assert "no longer enforced" in both_msg
+        assert "remove them from task.yaml" in both_msg
+        assert "depends_on remains supported" in both_msg
+
         task = TaskSpec(id="a", title="A", depends_on=["pre"])
         assert task.depends_on == ["pre"]
+
+    def test_enqueue_surfaces_retired_field_guidance(
+        self, cli_runner: CliRunner, tmp_path: Path
+    ) -> None:
+        """Prints migration guidance and exits non-zero when enqueueing retired fields."""
+        task_file = tmp_path / "task.yaml"
+        task_file.write_text("id: legacy\ntitle: Legacy\nmax_retries: 2\n", encoding="utf-8")
+
+        result = cli_runner.invoke(
+            app,
+            [
+                "enqueue",
+                str(task_file),
+                "--db",
+                str(tmp_path / "hao.db"),
+                "--jobs-dir",
+                str(tmp_path / "jobs"),
+            ],
+        )
+        assert result.exit_code == 1
+        assert "[hao] ERROR:" in result.output
+        assert "max_retries" in result.output
+        assert "removed" in result.output
+        assert "no longer enforced" in result.output
+        assert "remove them from task.yaml" in result.output
+        assert "depends_on remains supported" in result.output
 
 
 class TestJobStore:

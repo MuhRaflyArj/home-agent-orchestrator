@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -68,15 +67,14 @@ class TaskSpec(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _warn_retired_fields(cls, data: object) -> object:
+    def _reject_retired_fields(cls, data: object) -> object:
         if isinstance(data, dict):
             retired = [k for k in ("max_retries", "max_review_rounds") if k in data]
             if retired:
-                warnings.warn(
-                    f"Retired task field(s) {', '.join(retired)} are no longer supported; "
-                    "remove them from task.yaml (field will be rejected).",
-                    DeprecationWarning,
-                    stacklevel=2,
+                fields = ", ".join(retired)
+                raise ValueError(
+                    f"Retired task field(s) {fields} have been removed and are no longer "
+                    "enforced; remove them from task.yaml (depends_on remains supported)."
                 )
         return data
 
