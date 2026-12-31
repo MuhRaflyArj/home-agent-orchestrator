@@ -427,9 +427,14 @@ class McpServer:
                 out_stream.flush()
 
 
-def create_mcp_app(store: JobStore) -> FastAPI:
+def create_mcp_app(
+    store: JobStore,
+    *,
+    remotion_url: str = "http://127.0.0.1:3001",
+    router_url: str = "http://127.0.0.1:4000",
+) -> FastAPI:
     """Create a loopback-intended FastAPI app exposing POST /mcp with Bearer auth."""
-    server = McpServer(store)
+    server = McpServer(store, remotion_url=remotion_url, router_url=router_url)
     app = FastAPI(title="home-agent-orchestrator MCP Server", version="0.1.0")
 
     def require_auth(request: Request) -> None:

@@ -65,10 +65,10 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    uv run hao logs <job-id>
    uv run hao approve <job-id>
    ```
-7. Run the unified MCP server (stdio or loopback HTTP on 127.0.0.1:4001):
+7. Run the unified MCP server (stdio or loopback HTTP on 127.0.0.1:4001; pass `--settings` to read custom router/Remotion listeners, otherwise uses `settings.yaml` if present or loopback defaults):
    ```bash
    uv run hao mcp --transport stdio
-   uv run hao mcp --transport http --host 127.0.0.1 --port 4001
+   uv run hao mcp --transport http --host 127.0.0.1 --port 4001 --settings settings.example.yaml
    ```
 8. Sync host client configs for Hermes Agent, OpenCode, and Obsidian (see `clients/`):
    ```bash
