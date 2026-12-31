@@ -1,4 +1,4 @@
-"""Render and install user-level router services (systemd --user / launchd)."""
+"""Render and install user-level router and Remotion services (systemd --user / launchd)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import socket
 import subprocess
 import time
 from pathlib import Path
+from typing import Literal
 from xml.sax.saxutils import escape as xml_escape
 
 from orchestrator.config import load_settings, parse_loopback_listen
@@ -19,6 +20,12 @@ SYSTEMD_TEMPLATE = REPO_ROOT / "configs" / "systemd" / "hao-router.service.templ
 LAUNCHD_TEMPLATE = (
     REPO_ROOT / "configs" / "launchd" / "com.home-agent-orchestrator.router.plist.template"
 )
+REMOTION_SYSTEMD_TEMPLATE = REPO_ROOT / "configs" / "systemd" / "hao-remotion.service.template"
+REMOTION_LAUNCHD_TEMPLATE = (
+    REPO_ROOT / "configs" / "launchd" / "com.home-agent-orchestrator.remotion.plist.template"
+)
+
+ServiceName = Literal["router", "remotion"]
 
 
 def render_template(
@@ -63,49 +70,80 @@ def wait_for_port(host: str, port: int, timeout: float = 10.0) -> None:
                 return
         except OSError:
             time.sleep(0.25)
-    raise RuntimeError(f"Router did not start listening on {host}:{port} within {timeout:.0f}s")
+    raise RuntimeError(f"Service did not start listening on {host}:{port} within {timeout:.0f}s")
 
 
-def _resolve_uv_bin() -> str:
-    """Resolve an absolute executable path for uv."""
-    found = shutil.which("uv")
+def _resolve_bin(name: str, fallback: Path | None = None) -> str:
+    found = shutil.which(name)
     if found:
         candidate = Path(found)
         if not candidate.is_absolute():
             candidate = candidate.resolve()
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
-    fallback = Path.home() / ".local" / "bin" / "uv"
-    if fallback.is_file() and os.access(fallback, os.X_OK):
+    if fallback is not None and fallback.is_file() and os.access(fallback, os.X_OK):
         return str(fallback)
-    raise RuntimeError("Required command not found: uv")
+    raise RuntimeError(f"Required command not found: {name}")
+
+
+def _resolve_uv_bin() -> str:
+    """Resolve an absolute executable path for uv."""
+    return _resolve_bin("uv", Path.home() / ".local" / "bin" / "uv")
 
 
 def install_service(
     *,
     settings_path: Path,
     env_file: Path,
+    service: ServiceName = "router",
     dry_run: bool = False,
 ) -> str:
-    """Render and optionally enable the platform router service."""
+    """Render and optionally enable the platform router or Remotion worker service."""
     settings_cfg = load_settings(settings_path)
-    host, port = parse_loopback_listen(settings_cfg.router.listen)
-    uv_bin = _resolve_uv_bin()
     system = platform.system()
     log_dir = Path.home() / "Library" / "Logs" / "home-agent-orchestrator"
-    subs = build_substitutions(
-        repo_root=REPO_ROOT,
-        uv_bin=uv_bin,
-        host=host,
-        port=port,
-        settings_path=settings_path.resolve(),
-        env_file=env_file.resolve(),
-        log_dir=log_dir,
-    )
+
+    if service == "remotion":
+        host, port = parse_loopback_listen(settings_cfg.modules.remotion.listen)
+        npm_bin = _resolve_bin("npm")
+        subs = {
+            **build_substitutions(
+                repo_root=REPO_ROOT,
+                uv_bin="",
+                host=host,
+                port=port,
+                settings_path=settings_path.resolve(),
+                env_file=env_file.resolve(),
+                log_dir=log_dir,
+            ),
+            "NPM_BIN": npm_bin,
+            "HW_ACCEL": "true" if settings_cfg.modules.remotion.hw_accel else "false",
+            "JOB_RETENTION_DAYS": str(settings_cfg.modules.remotion.job_retention_days),
+        }
+        systemd_template = REMOTION_SYSTEMD_TEMPLATE
+        launchd_template = REMOTION_LAUNCHD_TEMPLATE
+        unit_name = "hao-remotion.service"
+        plist_name = "com.home-agent-orchestrator.remotion.plist"
+    else:
+        host, port = parse_loopback_listen(settings_cfg.router.listen)
+        uv_bin = _resolve_uv_bin()
+        subs = build_substitutions(
+            repo_root=REPO_ROOT,
+            uv_bin=uv_bin,
+            host=host,
+            port=port,
+            settings_path=settings_path.resolve(),
+            env_file=env_file.resolve(),
+            log_dir=log_dir,
+        )
+        systemd_template = SYSTEMD_TEMPLATE
+        launchd_template = LAUNCHD_TEMPLATE
+        unit_name = "hao-router.service"
+        plist_name = "com.home-agent-orchestrator.router.plist"
 
     if system == "Darwin":
-        rendered = render_template(LAUNCHD_TEMPLATE, subs, xml=True)
-        dest = Path.home() / "Library" / "LaunchAgents" / "com.home-agent-orchestrator.router.plist"
+        rendered = render_template(launchd_template, subs, xml=True)
+        dest = Path.home() / "Library" / "LaunchAgents" / plist_name
         if dry_run:
             return rendered
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -118,15 +156,15 @@ def install_service(
         return str(dest)
 
     if system == "Linux":
-        rendered = render_template(SYSTEMD_TEMPLATE, subs, xml=False)
-        dest = Path.home() / ".config" / "systemd" / "user" / "hao-router.service"
+        rendered = render_template(systemd_template, subs, xml=False)
+        dest = Path.home() / ".config" / "systemd" / "user" / unit_name
         if dry_run:
             return rendered
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(rendered, encoding="utf-8")
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-        subprocess.run(["systemctl", "--user", "enable", "hao-router.service"], check=True)
-        subprocess.run(["systemctl", "--user", "restart", "hao-router.service"], check=True)
+        subprocess.run(["systemctl", "--user", "enable", unit_name], check=True)
+        subprocess.run(["systemctl", "--user", "restart", unit_name], check=True)
         wait_for_port(host, port)
         return str(dest)
 
@@ -134,10 +172,11 @@ def install_service(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entrypoint for installing the hao router background service."""
-    parser = argparse.ArgumentParser(description="Install the hao loopback Model Router service.")
+    """CLI entrypoint for installing hao background services."""
+    parser = argparse.ArgumentParser(description="Install hao loopback background services.")
     parser.add_argument("--settings", type=Path, default=None)
     parser.add_argument("--env-file", type=Path, default=REPO_ROOT / ".env")
+    parser.add_argument("--service", choices=("router", "remotion"), default="router")
     parser.add_argument("--dry-run", action="store_true", help="Print rendered unit and exit.")
     args = parser.parse_args(argv)
 
@@ -152,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     output = install_service(
         settings_path=settings_path,
         env_file=args.env_file,
+        service=args.service,
         dry_run=args.dry_run,
     )
     print(output)

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.home-agent-orchestrator.remotion</string>
+  <key>WorkingDirectory</key>
+  <string>__REPO_ROOT__/modules/remotion</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>REMOTION_LISTEN</key>
+    <string>__HOST__:__PORT__</string>
+    <key>REMOTION_HW_ACCEL</key>
+    <string>__HW_ACCEL__</string>
+    <key>REMOTION_JOB_RETENTION_DAYS</key>
+    <string>__JOB_RETENTION_DAYS__</string>
+  </dict>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NPM_BIN__</string>
+    <string>--prefix</string>
+    <string>__REPO_ROOT__/modules/remotion</string>
+    <string>run</string>
+    <string>worker</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>__LOG_DIR__/hao-remotion.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG_DIR__/hao-remotion.err.log</string>
+</dict>
+</plist>

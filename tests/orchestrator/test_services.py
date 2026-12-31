@@ -12,6 +12,8 @@ import pytest
 from conftest import REPO_ROOT
 from orchestrator.services import (
     LAUNCHD_TEMPLATE,
+    REMOTION_LAUNCHD_TEMPLATE,
+    REMOTION_SYSTEMD_TEMPLATE,
     SYSTEMD_TEMPLATE,
     build_substitutions,
     install_service,
@@ -42,6 +44,31 @@ class TestRouterServices:
 
         plist = render_template(LAUNCHD_TEMPLATE, subs, xml=True)
         assert "/tmp/repo&amp;test" in plist
+        assert "__" not in plist
+
+    def test_render_remotion_templates(self) -> None:
+        """Renders Remotion worker systemd and launchd templates with loopback listen settings."""
+        subs = {
+            **build_substitutions(
+                repo_root=Path("/tmp/repo&test"),
+                uv_bin="",
+                host="127.0.0.1",
+                port=3001,
+                settings_path=Path("/tmp/repo&test/settings.yaml"),
+                env_file=Path("/tmp/repo&test/.env"),
+                log_dir=Path("/tmp/logs"),
+            ),
+            "NPM_BIN": "/usr/local/bin/npm",
+            "HW_ACCEL": "true",
+            "JOB_RETENTION_DAYS": "7",
+        }
+        systemd = render_template(REMOTION_SYSTEMD_TEMPLATE, subs, xml=False)
+        assert "REMOTION_LISTEN=127.0.0.1:3001" in systemd
+        assert "REMOTION_JOB_RETENTION_DAYS=7" in systemd
+        assert "__" not in systemd
+
+        plist = render_template(REMOTION_LAUNCHD_TEMPLATE, subs, xml=True)
+        assert "/tmp/repo&amp;test/modules/remotion" in plist
         assert "__" not in plist
 
     def test_non_loopback(self) -> None:
@@ -90,6 +117,22 @@ class TestRouterServices:
             ["systemctl", "--user", "enable", "hao-router.service"],
             ["systemctl", "--user", "restart", "hao-router.service"],
         ]
+
+    def test_remotion_dry_run(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Renders Remotion service unit via --service remotion --dry-run on Linux."""
+        fake_npm = tmp_path / "npm"
+        fake_npm.write_text("#!/bin/sh\n", encoding="utf-8")
+        fake_npm.chmod(0o755)
+        monkeypatch.setattr(shutil, "which", lambda name: str(fake_npm) if name == "npm" else None)
+        monkeypatch.setattr(platform, "system", lambda: "Linux")
+        rendered = install_service(
+            settings_path=REPO_ROOT / "settings.example.yaml",
+            env_file=tmp_path / ".env",
+            service="remotion",
+            dry_run=True,
+        )
+        assert "REMOTION_LISTEN=127.0.0.1:3001" in rendered
+        assert "REMOTION_HW_ACCEL=true" in rendered
 
     def test_missing_uv(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Raises RuntimeError when uv cannot be found on PATH or in ~/.local/bin."""

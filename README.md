@@ -85,12 +85,15 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
 10. Built-in `sd-server` Image Studio UI (served by the loopback Model Router):
     - Open `http://127.0.0.1:4000/sd` (offline single-page UI, deferred LoRA selection).
     - JSON-only Bearer-authenticated endpoints (no URL query params): `POST /v1/images/models`, `POST /v1/images/loras`, `POST /v1/images/txt2img`, `POST /v1/images/img2img` (scoped strictly to `kind: "image"` profiles in `settings.yaml`).
-11. Install and verify the isolated Node 22 Remotion workspace (optional, see `modules/remotion/README.md`):
+11. Install, run, and verify the isolated Node 22 Remotion workspace & render worker (`127.0.0.1:3001`, see `modules/remotion/README.md`):
     ```bash
     ./scripts/install/remotion.sh
-    npm --prefix modules/remotion run typecheck
-    npm --prefix modules/remotion test
+    npm --prefix modules/remotion run worker
+    npm --prefix modules/remotion run server-render -- storyboard.json --out output.mp4
+    uv run python -m orchestrator.services --service remotion --dry-run
+    ./scripts/checks/remotion.sh --live --url http://127.0.0.1:3001
     ```
+    MCP tools added on `hao mcp`: `render_video`, `get_render_status`.
 
 ## Verification Gate
 
