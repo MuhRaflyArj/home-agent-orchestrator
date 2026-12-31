@@ -56,10 +56,19 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    ```bash
    ./scripts/checks/providers.sh
    ```
-6. Manage the persistent SQLite WAL task queue:
+6. First task (shipped in `tasks/demo/`: `task.yaml` + `prompt.md`). With the router running (step 4) and `ROUTER_API_KEY` set in `.env`, enqueue once, then run the enqueued job by ID (no duplicate is created):
    ```bash
-   uv run hao enqueue tasks/demo/task.yaml
-   uv run hao run tasks/demo/task.yaml
+   uv run hao enqueue tasks/demo/task.yaml --job-id demo
+   uv run hao run demo --settings settings.example.yaml
+   uv run hao status demo
+   uv run hao report demo
+   uv run hao logs demo
+   uv run hao approve demo
+   uv run hao status demo
+   ```
+   Expected result: the job is `waiting_review` with a one-line greeting in `jobs/demo/report.md` (and `jobs/demo/logs/worker.log`); `hao approve demo` marks it `completed`. A shell check verifies `tasks/demo/prompt.md` is present, and no files are modified. (Run-by-ID is from #80; merge order: #80, then #94, then #89.)
+   Other queue commands:
+   ```bash
    uv run hao status
    uv run hao report <job-id>
    uv run hao logs <job-id>
