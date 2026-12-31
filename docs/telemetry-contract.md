@@ -2,18 +2,27 @@
 
 Versioned contract between `home-inference-rig` (Repo 1, Layer 1) and `home-agent-orchestrator` (Repo 2, Layer 2).
 
+> **Status: PROPOSED (Layer 1) / AVAILABLE (Layer 2).** The Layer 1
+> `usage.db` ledger and `hir_*` `/metrics` surface below are a proposed
+> contract only: no implementation of the named `hir_*` counters was
+> found in the checked-out `home-inference-rig` repository. They must
+> not be treated as available until a live target is verified (see
+> [Enabling HIR alerts](#enabling-hir-alerts)). Layer 2 HAO router
+> metrics are implemented independently and available without any
+> HIR counters.
+
 Repo 1 stays lightweight and Docker-free by persisting cumulative counters in a local SQLite WAL ledger (`usage.db`) and exposing a Prometheus `/metrics` endpoint strictly on `127.0.0.1` (or tailnet-only ingress). Repo 2's optional `--profile observability` stack scrapes those metrics alongside Layer 2 router metrics.
 
 ## Contract Version & Security Rules
 
-- **Version:** `v1` (expose `hir_telemetry_contract_info{version="1"} 1` as a gauge).
+- **Version:** `v1` (expose `hir_telemetry_contract_info{version="1"} 1` as a gauge; PROPOSED, not yet emitted by Repo 1).
 - **Binding:** Strictly `127.0.0.1` or tailnet-only Serve HTTPS; never bind `/metrics` to `0.0.0.0`.
 - **No sensitive content:** Never record or export prompts, completions, audio bytes, images, API keys, or user identifiers in `usage.db` or `/metrics`.
 - **Bounded labels:** Keep Prometheus label sets strictly bounded (`model`, `modality`, `endpoint`, `status_code`, `reason`). Never place request IDs, job IDs, or prompts in labels.
 
-## Prometheus `/metrics` Surface
+## Prometheus `/metrics` Surface (PROPOSED)
 
-Endpoint: `GET /metrics` (`Content-Type: text/plain; version=0.0.4; charset=utf-8`).
+Endpoint: `GET /metrics` (`Content-Type: text/plain; version=0.0.4; charset=utf-8`). All `hir_*` metrics in this section are proposed names; none are required for HAO's own metrics.
 
 ### Per-Model / Per-Modality Usage Metrics
 
@@ -61,9 +70,9 @@ Endpoint: `GET /metrics` (`Content-Type: text/plain; version=0.0.4; charset=utf-
 | `hir_gateway_http_errors_total` | counter | `status_code` | Auth (`401`), concurrency (`429`), and server/OOM (`500`, `502`, `503`) counts |
 | `hir_service_up` | gauge | `service` | `1` when loopback healthcheck succeeds |
 
-## SQLite Usage Ledger (`usage.db`)
+## SQLite Usage Ledger (`usage.db`) (PROPOSED)
 
-Repo 1 persists non-secret usage records in SQLite with `PRAGMA journal_mode=WAL` so cumulative totals survive restarts even while Layer 2 is offline:
+Repo 1 is proposed to persist non-secret usage records in SQLite with `PRAGMA journal_mode=WAL` so cumulative totals survive restarts even while Layer 2 is offline. The schema below is proposed; no `usage.db` implementation was found in the checked-out HIR repository:
 
 ```sql
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -114,9 +123,17 @@ CREATE TABLE IF NOT EXISTS model_totals (
 );
 ```
 
-## Layer 2 Router Metrics (`home-agent-orchestrator`)
+## Enabling HIR alerts
 
-The loopback Model Router (`127.0.0.1:4000/metrics`, Bearer auth via `ROUTER_API_KEY`) exports:
+Keep the `home-inference-rig` scrape job in `apps/observability/prometheus.yml` commented out and the `hir-layer1-rig` group in `apps/observability/alerts.yml` commented out until a live target is verified:
+
+1. Start `home-inference-rig` and fetch its `/metrics` directly with the expected auth, then confirm at least one named `hir_*` counter (and `hir_telemetry_contract_info{version="1"} 1`) is present.
+2. Uncomment the `home-inference-rig` scrape job in `prometheus.yml` with the real ingress target, reload Prometheus, and confirm `up{job="home-inference-rig"} == 1` and the `hir_*` series appear.
+3. Only then uncomment the `hir-layer1-rig` alert group in `alerts.yml` and reload. If step 1 or 2 fails, leave both commented: HAO Layer 2 metrics and the `hao-layer2-router` alerts keep working on their own.
+
+## Layer 2 Router Metrics (`home-agent-orchestrator`) (AVAILABLE)
+
+The loopback Model Router (`127.0.0.1:4000/metrics`, Bearer auth via `ROUTER_API_KEY`) exports these independently of any HIR counters — a fresh router already renders `hao_router_up 1` with no requests recorded, and no `hir_*` series is required:
 
 - `hao_router_up` (gauge)
 - `hao_router_requests_total{endpoint,profile,route,status_code}` (counter)

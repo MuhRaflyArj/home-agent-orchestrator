@@ -21,34 +21,39 @@ groups:
           summary: "Model Router 5xx rate above 10%"
           description: "More than 10% of routed requests returned HTTP 5xx over the last 5 minutes."
 
-  - name: hir-layer1-rig
-    rules:
-      - alert: RigDown
-        expr: up{job="home-inference-rig"} == 0
-        for: 2m
-        labels:
-          severity: critical
-          layer: "1"
-        annotations:
-          summary: "Inference rig telemetry target is down"
-          description: "Layer 1 home-inference-rig /metrics has been unreachable for 2 minutes."
+# Layer 1 HIR alerts (PROPOSED): commented out until a live target is
+# verified. Fetch the rig /metrics and confirm a named hir_* counter,
+# then uncomment the home-inference-rig scrape job in prometheus.yml,
+# reload, and confirm up{job="home-inference-rig"} == 1 before
+# uncommenting this group below. See docs/telemetry-contract.md.
+#   - name: hir-layer1-rig
+#     rules:
+#       - alert: RigDown
+#         expr: up{job="home-inference-rig"} == 0
+#         for: 2m
+#         labels:
+#           severity: critical
+#           layer: "1"
+#         annotations:
+#           summary: "Inference rig telemetry target is down"
+#           description: "Layer 1 home-inference-rig /metrics has been unreachable for 2 minutes."
 
-      - alert: HighVramUsage
-        expr: (hir_gpu_vram_used_bytes / clamp_min(hir_gpu_vram_total_bytes, 1)) > 0.95
-        for: 5m
-        labels:
-          severity: warning
-          layer: "1"
-        annotations:
-          summary: "GPU VRAM usage above 95%"
-          description: "VRAM utilization has exceeded 95% for 5 minutes."
+#       - alert: HighVramUsage
+#         expr: (hir_gpu_vram_used_bytes / clamp_min(hir_gpu_vram_total_bytes, 1)) > 0.95
+#         for: 5m
+#         labels:
+#           severity: warning
+#           layer: "1"
+#         annotations:
+#           summary: "GPU VRAM usage above 95%"
+#           description: "VRAM utilization has exceeded 95% for 5 minutes."
 
-      - alert: HighGatewayErrors
-        expr: sum(rate(hir_gateway_http_errors_total{status_code=~"5.."}[5m])) > 0.1
-        for: 5m
-        labels:
-          severity: warning
-          layer: "1"
-        annotations:
-          summary: "Elevated inference gateway 5xx errors"
-          description: "Layer 1 gateway is emitting 5xx responses (possible VRAM OOM or crash)."
+#       - alert: HighGatewayErrors
+#         expr: sum(rate(hir_gateway_http_errors_total{status_code=~"5.."}[5m])) > 0.1
+#         for: 5m
+#         labels:
+#           severity: warning
+#           layer: "1"
+#         annotations:
+#           summary: "Elevated inference gateway 5xx errors"
+#           description: "Layer 1 gateway is emitting 5xx responses (possible VRAM OOM or crash)."

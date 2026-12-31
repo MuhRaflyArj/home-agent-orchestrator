@@ -22,7 +22,7 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
   - **Remotion** — Node 22 video rendering pipeline & concurrency-1 Fastify worker (`127.0.0.1:3001`)
   - **ComfyUI** — versioned audio/image/video workflow JSONs, custom-node manifest, and API client
 - **2-Layer Monitoring & Usage Telemetry:**
-  - **Layer 1 (`home-inference-rig`):** per-model/per-modality usage ledger (`usage.db`), Prometheus `/metrics`, GPU/RAM/`tmpfs`/swap health.
+  - **Layer 1 (`home-inference-rig`, proposed):** per-model/per-modality usage ledger (`usage.db`) and Prometheus `hir_*` `/metrics` — proposed contract in `docs/telemetry-contract.md`, no implementation found yet; HAO Layer 2 metrics are available independently.
   - **Layer 2 (`home-agent-orchestrator`):** Langfuse tracing + Prometheus/Grafana/Alertmanager dashboards + optional `ntfy` alerts.
 
 ## Setup
