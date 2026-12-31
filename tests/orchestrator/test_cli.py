@@ -219,6 +219,46 @@ class TestSyncConfigsCli:
         assert "<ROUTER_API_KEY>" in result.output
         assert "cli-secret" not in result.output
 
+    def test_dry_run_hides_existing_opencode_key(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Dry-run CLI output never shows an existing dummy OpenCode key."""
+        monkeypatch.delenv("ROUTER_API_KEY", raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text("", encoding="utf-8")
+        hermes_dir = tmp_path / "hermes"
+        opencode_path = tmp_path / "opencode.json"
+        opencode_path.write_text(
+            '{"provider": {"other": {"options": {"apiKey": "dummy-opencode-key"}}}}\n',
+            encoding="utf-8",
+        )
+        obsidian_path = tmp_path / "obsidian.json"
+
+        result = cli_runner.invoke(
+            app,
+            [
+                "sync-configs",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(env_file),
+                "--hermes-dir",
+                str(hermes_dir),
+                "--opencode-path",
+                str(opencode_path),
+                "--obsidian-path",
+                str(obsidian_path),
+                "--dry-run",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "[dry-run] opencode:" in result.output
+        assert "dummy-opencode-key" not in result.output
+        assert "hao/" in result.output
+
     def test_write_and_unknown(self, cli_runner: CliRunner, tmp_path: Path) -> None:
         """Writes client configs to custom paths and rejects unknown --client values."""
         env_file = tmp_path / ".env"
