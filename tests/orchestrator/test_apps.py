@@ -258,6 +258,7 @@ class TestAppsCli:
         monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/docker")
         monkeypatch.setenv("ROUTER_API_KEY", "test-key")
         monkeypatch.setenv("ROUTER_DOCKER_URL", "https://rig.example.ts.net/")
+        monkeypatch.setenv("OPEN_WEBUI_SECRET_KEY", "owui-test-secret")
 
         calls: list[tuple[list[str], dict[str, str] | None]] = []
 
@@ -289,6 +290,37 @@ class TestAppsCli:
         assert calls[1][1] is not None
         assert calls[1][1]["ROUTER_DOCKER_URL"] == "https://rig.example.ts.net"
 
+    def test_install_requires_profile_secret(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Rejects live install when a profile secret is missing or placeholder."""
+        apps_dir = tmp_path / "apps"
+        svc_dir = apps_dir / "searxng"
+        svc_dir.mkdir(parents=True)
+        (svc_dir / "compose.yml").write_text("services: {}\n", encoding="utf-8")
+        monkeypatch.setattr("orchestrator.apps.APPS_DIR", apps_dir)
+        monkeypatch.setattr("orchestrator.apps.COMPOSE_FILE", apps_dir / "docker-compose.yml")
+        monkeypatch.setenv("ROUTER_API_KEY", "test-key")
+        monkeypatch.setenv("ROUTER_DOCKER_URL", "https://rig.example.ts.net")
+        monkeypatch.setenv("SEARXNG_SECRET", "<secret_here>")
+
+        code = main(
+            [
+                "install",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(tmp_path / "missing.env"),
+                "--profile",
+                "searxng",
+            ]
+        )
+        assert code == 1
+        assert "SEARXNG_SECRET" in capsys.readouterr().out
+
     def test_install_blocks_bad_port(
         self,
         tmp_path: Path,
@@ -300,6 +332,7 @@ class TestAppsCli:
         monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/docker")
         monkeypatch.setenv("ROUTER_API_KEY", "test-key")
         monkeypatch.setenv("ROUTER_DOCKER_URL", "https://rig.example.ts.net")
+        monkeypatch.setenv("OPEN_WEBUI_SECRET_KEY", "owui-test-secret")
 
         up_called = False
 

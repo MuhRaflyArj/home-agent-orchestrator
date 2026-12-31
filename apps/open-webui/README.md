@@ -9,9 +9,9 @@ Primary web chat, voice (STT/TTS), image generation, and document RAG interface 
 ## Setup
 
 1. Set `ROUTER_DOCKER_URL`, `ROUTER_API_KEY`, and `OPEN_WEBUI_SECRET_KEY` in the root `.env` (`0600`). See [`.env.example`](.env.example).
-2. Ensure `apps.open_webui: true` in `settings.yaml`, then start with:
+2. For first-time setup only, set `OPEN_WEBUI_ENABLE_SIGNUP=true` in `.env`, then start with:
    ```bash
    ./scripts/install/apps.sh --profile open-webui
    ```
    Pair with `--profile searxng` for web search.
-3. After creating your admin account, set `OPEN_WEBUI_ENABLE_SIGNUP=false` in `.env` and restart the profile.
+3. Immediately after creating your admin account, set `OPEN_WEBUI_ENABLE_SIGNUP=false` in `.env` and restart the profile so signup stays closed by default.

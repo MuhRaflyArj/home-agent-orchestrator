@@ -3,51 +3,76 @@ services:
     profiles: ["firecrawl"]
     image: redis:7-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - firecrawl-redis-data:/data
     networks:
-      - hao-apps
+      - firecrawl-internal
 
   firecrawl-rabbitmq:
     profiles: ["firecrawl"]
     image: rabbitmq:3-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     networks:
-      - hao-apps
+      - firecrawl-internal
 
   firecrawl-nuq-postgres:
     profiles: ["firecrawl"]
-    image: postgres:16-alpine
+    image: ghcr.io/firecrawl/nuq-postgres:latest
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_USER: "${FIRECRAWL_POSTGRES_USER:-postgres}"
-      POSTGRES_PASSWORD: "${FIRECRAWL_POSTGRES_PASSWORD:-replace-in-env}"
+      POSTGRES_PASSWORD: "${FIRECRAWL_POSTGRES_PASSWORD:-}"
       POSTGRES_DB: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${FIRECRAWL_POSTGRES_USER:-postgres} -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     volumes:
       - firecrawl-pg-data:/var/lib/postgresql/data
     networks:
-      - hao-apps
+      - firecrawl-internal
 
   firecrawl-playwright:
     profiles: ["firecrawl"]
     image: ghcr.io/firecrawl/playwright-service:latest
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    pids_limit: 256
     environment:
       PORT: "3000"
       BLOCK_MEDIA: "true"
     networks:
-      - hao-apps
+      - firecrawl-playwright
 
   firecrawl-api:
     profiles: ["firecrawl"]
     image: ghcr.io/firecrawl/firecrawl:latest
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
     ports:
       - "127.0.0.1:3002:3002"
     environment:
+      # Container-internal bind required for Docker port forwarding; host publish stays 127.0.0.1.
+      HOST: "0.0.0.0"
+      ENV: local
       PORT: "3002"
-      USE_DB_AUTHENTICATION: "false"
       REDIS_URL: "redis://firecrawl-redis:6379"
       REDIS_RATE_LIMIT_URL: "redis://firecrawl-redis:6379"
       PLAYWRIGHT_MICROSERVICE_URL: "http://firecrawl-playwright:3000/scrape"
@@ -55,18 +80,24 @@ services:
       POSTGRES_HOST: firecrawl-nuq-postgres
       POSTGRES_PORT: "5432"
       POSTGRES_USER: "${FIRECRAWL_POSTGRES_USER:-postgres}"
-      POSTGRES_PASSWORD: "${FIRECRAWL_POSTGRES_PASSWORD:-replace-in-env}"
+      POSTGRES_PASSWORD: "${FIRECRAWL_POSTGRES_PASSWORD:-}"
       POSTGRES_DB: postgres
       OPENAI_BASE_URL: "${ROUTER_DOCKER_URL:-http://127.0.0.1:4000}/v1"
       OPENAI_API_KEY: "${ROUTER_API_KEY:-}"
       MODEL_NAME: "${FIRECRAWL_MODEL_NAME:-chat-default}"
       SEARXNG_ENDPOINT: "http://searxng:8080"
     depends_on:
-      - firecrawl-redis
-      - firecrawl-rabbitmq
-      - firecrawl-nuq-postgres
-      - firecrawl-playwright
+      firecrawl-redis:
+        condition: service_started
+      firecrawl-rabbitmq:
+        condition: service_healthy
+      firecrawl-nuq-postgres:
+        condition: service_healthy
+      firecrawl-playwright:
+        condition: service_started
     networks:
+      - firecrawl-internal
+      - firecrawl-playwright
       - hao-apps
 
 volumes:
@@ -74,6 +105,10 @@ volumes:
   firecrawl-pg-data:
 
 networks:
+  firecrawl-internal:
+    internal: true
+  firecrawl-playwright:
+    driver: bridge
   hao-apps:
     name: hao-apps
     driver: bridge

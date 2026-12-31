@@ -3,6 +3,8 @@ services:
     profiles: ["open-webui"]
     image: ghcr.io/open-webui/open-webui:main
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:3000:8080"
     environment:
@@ -25,11 +27,11 @@ services:
       RAG_OPENAI_API_BASE_URL: "${ROUTER_DOCKER_URL:-http://127.0.0.1:4000}/v1"
       RAG_OPENAI_API_KEY: "${ROUTER_API_KEY:-}"
       RAG_EMBEDDING_MODEL: embeddings
-      ENABLE_RAG_WEB_SEARCH: "true"
-      RAG_WEB_SEARCH_ENGINE: searxng
+      ENABLE_WEB_SEARCH: "true"
+      WEB_SEARCH_ENGINE: searxng
       SEARXNG_QUERY_URL: "http://searxng:8080/search?q=<query>"
       WEBUI_SECRET_KEY: "${OPEN_WEBUI_SECRET_KEY:-}"
-      ENABLE_SIGNUP: "${OPEN_WEBUI_ENABLE_SIGNUP:-true}"
+      ENABLE_SIGNUP: "${OPEN_WEBUI_ENABLE_SIGNUP:-false}"
     volumes:
       - open-webui-data:/app/backend/data
     networks:
