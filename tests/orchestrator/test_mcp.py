@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 
 import httpx
 import pytest
 from typer.testing import CliRunner
 
+from conftest import REPO_ROOT
+from orchestrator import cli as cli_mod
 from orchestrator.cli import app as cli_app
 from orchestrator.mcp_server import McpServer, create_mcp_app
 from orchestrator.queue import JobStore, TaskSpec
@@ -224,6 +227,103 @@ class TestMcpHttp:
             )
             assert ok.status_code == 200
             assert len(ok.json()["result"]["tools"]) == 9
+
+
+class TestMcpConfiguredListeners:
+    def _custom_settings(self, tmp_path: Path) -> Path:
+        settings_file = tmp_path / "settings.yaml"
+        settings_file.write_text(
+            (REPO_ROOT / "settings.example.yaml")
+            .read_text(encoding="utf-8")
+            .replace("127.0.0.1:4000", "127.0.0.1:4123")
+            .replace("127.0.0.1:3001", "127.0.0.1:3123"),
+            encoding="utf-8",
+        )
+        return settings_file
+
+    def _env_only(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        monkeypatch.delenv("ROUTER_API_KEY", raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text("ROUTER_API_KEY=env-only-key\n", encoding="utf-8")
+        return env_file
+
+    def test_stdio_loads_env_and_uses_configured_urls(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Stdio loads .env first and passes configured router/remotion URLs."""
+        captured: dict[str, object] = {}
+
+        class FakeServer:
+            def __init__(self, _store: object, *, remotion_url: str, router_url: str) -> None:
+                captured.update(remotion_url=remotion_url, router_url=router_url)
+
+            def run_stdio(self) -> None:
+                captured["key_seen"] = os.environ.get("ROUTER_API_KEY")
+
+        monkeypatch.setattr(cli_mod, "McpServer", FakeServer)
+        res = cli_runner.invoke(
+            cli_app,
+            [
+                "mcp",
+                "--transport",
+                "stdio",
+                "--settings",
+                str(self._custom_settings(tmp_path)),
+                "--env-file",
+                str(self._env_only(tmp_path, monkeypatch)),
+                "--db",
+                str(tmp_path / "hao.db"),
+                "--jobs-dir",
+                str(tmp_path / "jobs"),
+            ],
+        )
+        assert res.exit_code == 0, res.output
+        assert captured == {
+            "remotion_url": "http://127.0.0.1:3123",
+            "router_url": "http://127.0.0.1:4123",
+            "key_seen": "env-only-key",
+        }
+
+    def test_http_uses_configured_urls_and_env_key(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """HTTP loads .env first and passes configured URLs to create_mcp_app."""
+        captured: dict[str, object] = {}
+
+        def fake_create_mcp_app(_store: object, *, remotion_url: str, router_url: str) -> str:
+            captured.update(remotion_url=remotion_url, router_url=router_url)
+            return "app"
+
+        monkeypatch.setattr(cli_mod, "create_mcp_app", fake_create_mcp_app)
+        monkeypatch.setattr(cli_mod.uvicorn, "run", lambda _app, **_kw: captured.update(ran=True))
+        res = cli_runner.invoke(
+            cli_app,
+            [
+                "mcp",
+                "--transport",
+                "http",
+                "--settings",
+                str(self._custom_settings(tmp_path)),
+                "--env-file",
+                str(self._env_only(tmp_path, monkeypatch)),
+                "--db",
+                str(tmp_path / "hao.db"),
+                "--jobs-dir",
+                str(tmp_path / "jobs"),
+            ],
+        )
+        assert res.exit_code == 0, res.output
+        assert captured == {
+            "remotion_url": "http://127.0.0.1:3123",
+            "router_url": "http://127.0.0.1:4123",
+            "ran": True,
+        }
 
     def test_cli_non_loopback(self, cli_runner: CliRunner, tmp_path: Path) -> None:
         """Refuses to start MCP HTTP transport on non-loopback host."""

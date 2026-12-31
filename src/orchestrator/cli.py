@@ -57,6 +57,19 @@ def _open_store(db: Path, jobs_dir: Path) -> JobStore:
     return JobStore(db, jobs_dir)
 
 
+def _mcp_service_urls(settings: Path) -> tuple[str, str]:
+    """Return (router_url, remotion_url) from settings, or loopback defaults if absent."""
+    if not settings.is_file():
+        return "http://127.0.0.1:4000", "http://127.0.0.1:3001"
+    cfg = load_settings(settings)
+    router_host, router_port = parse_loopback_listen(cfg.router.listen)
+    remotion_host, remotion_port = parse_loopback_listen(cfg.modules.remotion.listen)
+    return (
+        f"http://{router_host}:{router_port}",
+        f"http://{remotion_host}:{remotion_port}",
+    )
+
+
 @config_app.command("check")
 def config_check(
     settings: SettingsOption = Path("settings.yaml"),
@@ -287,12 +300,20 @@ def mcp_cmd(
     ] = 4001,
     db: DbOption = Path("jobs/hao.db"),
     jobs_dir: JobsDirOption = Path("jobs"),
+    settings: SettingsOption = Path("settings.yaml"),
     env_file: EnvFileOption = Path(".env"),
 ) -> None:
     """Run the unified orchestration MCP server over stdio or loopback HTTP."""
+    _load_env(env_file)
+    try:
+        router_url, remotion_url = _mcp_service_urls(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"[hao] ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
     if transport == "stdio":
         store = _open_store(db, jobs_dir)
-        McpServer(store).run_stdio()
+        McpServer(store, remotion_url=remotion_url, router_url=router_url).run_stdio()
         return
 
     if transport != "http":
@@ -307,7 +328,6 @@ def mcp_cmd(
         typer.echo(f"[hao] ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
-    _load_env(env_file)
     if not os.environ.get("ROUTER_API_KEY", "").strip():
         typer.echo(
             "[hao] ERROR: Missing required secret environment variable: ROUTER_API_KEY",
@@ -316,7 +336,11 @@ def mcp_cmd(
         raise typer.Exit(code=1)
 
     store = _open_store(db, jobs_dir)
-    uvicorn.run(create_mcp_app(store), host=listen_host, port=listen_port)
+    uvicorn.run(
+        create_mcp_app(store, remotion_url=remotion_url, router_url=router_url),
+        host=listen_host,
+        port=listen_port,
+    )
 
 
 @app.command("sync-configs")
