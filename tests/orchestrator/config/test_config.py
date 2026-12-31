@@ -139,6 +139,9 @@ class TestSettingsConfig:
             },
             {"endpoint": "primary", "model": "sd", "kind": "video"},
             {"endpoint": "primary", "model": "bad/model", "kind": "image"},
+            {"endpoint": "primary", "model": ".", "kind": "image"},
+            {"endpoint": "primary", "model": "..", "kind": "image"},
+            {"endpoint": "primary", "model": "bad\x00model", "kind": "image"},
         ]
         for profile in bad_cases:
             with pytest.raises(ValidationError):

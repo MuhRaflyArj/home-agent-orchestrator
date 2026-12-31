@@ -306,7 +306,7 @@ class TestSdStudioRoutes:
         )
 
     async def test_ui_offline(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        """Serves offline Image Studio HTML with strict CSP and no external CDN URLs."""
+        """Serves offline Image Studio HTML with SHA-256 CSP, security headers, and no storage."""
         set_router_env(monkeypatch)
         settings = self._make_sd_settings(str(tmp_path))
         async with make_router_client(lambda _r: httpx.Response(200), settings=settings) as client:
@@ -314,7 +314,13 @@ class TestSdStudioRoutes:
         assert resp.status_code == 200
         assert "text/html" in resp.headers["content-type"]
         assert resp.headers["cache-control"] == "no-store"
-        assert "default-src 'self'" in resp.headers["content-security-policy"]
+        assert resp.headers["x-frame-options"] == "DENY"
+        assert resp.headers["referrer-policy"] == "no-referrer"
+        csp = resp.headers["content-security-policy"]
+        assert "script-src 'sha256-" in csp
+        assert "blob:" not in csp
+        assert "frame-ancestors 'none'" in csp
+        assert "sessionStorage" not in resp.text
         assert "https://" not in resp.text and "http://" not in resp.text
 
     async def test_auth_and_query_rejected(
@@ -339,6 +345,7 @@ class TestSdStudioRoutes:
                     await client.post(f"{path}?foo=1", headers=headers, json={})
                 ).status_code == 400
                 assert (await client.post(f"{path}?x", headers=headers, json={})).status_code == 400
+                assert (await client.post(f"{path}?=", headers=headers, json={})).status_code == 400
 
     async def test_models_only_image(
         self,
@@ -367,13 +374,15 @@ class TestSdStudioRoutes:
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ) -> None:
-        """Scans local lora_dir without waking upstream and ignores symlinks escaping root."""
+        """Scans local lora_dir without waking upstream and rejects symlink tricks."""
         set_router_env(monkeypatch)
         lora_root = tmp_path / "loras"
         (lora_root / "sub").mkdir(parents=True)
         (lora_root / "alpha.safetensors").write_bytes(b"a")
         (lora_root / "sub" / "beta.gguf").write_bytes(b"b")
         (lora_root / "ignore.txt").write_text("nope", encoding="utf-8")
+        (lora_root / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (lora_root / "alias.safetensors").symlink_to(lora_root / ".env")
         outside = tmp_path / "outside.safetensors"
         outside.write_bytes(b"secret")
         (lora_root / "escape.safetensors").symlink_to(outside)
@@ -414,16 +423,26 @@ class TestSdStudioRoutes:
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ) -> None:
-        """Forwards pure JSON txt2img with LoRAs and rejects traversal or non-image profiles."""
+        """Forwards allowlisted JSON txt2img with contained LoRAs and rejects bad inputs."""
         set_router_env(monkeypatch)
+        lora_root = tmp_path / "loras"
+        (lora_root / "sub").mkdir(parents=True)
+        (lora_root / "sub" / "beta.gguf").write_bytes(b"b")
+        outside = tmp_path / "outside.safetensors"
+        outside.write_bytes(b"secret")
+        (lora_root / "escape.safetensors").symlink_to(outside)
         captured: dict[str, object] = {}
 
         def handler(request: httpx.Request) -> httpx.Response:
             captured["url"] = str(request.url)
             captured["body"] = json.loads(request.content)
-            return httpx.Response(200, json={"images": ["PNGDATA"]})
+            return httpx.Response(
+                200,
+                json={"images": ["PNGDATA"]},
+                headers={"content-type": "text/html"},
+            )
 
-        settings = self._make_sd_settings(str(tmp_path))
+        settings = self._make_sd_settings(str(lora_root))
         headers = {"Authorization": "Bearer router-secret"}
         async with make_router_client(handler, settings=settings) as client:
             ok = await client.post(
@@ -442,14 +461,46 @@ class TestSdStudioRoutes:
                     ],
                 },
             )
-            bad_lora = await client.post(
-                "/v1/images/txt2img",
-                headers=headers,
-                json={
+            bad_cases = [
+                {
                     "model": "flux-img",
                     "prompt": "a cat",
                     "lora": [{"path": "../evil.safetensors", "multiplier": 1.0}],
                 },
+                {
+                    "model": "flux-img",
+                    "prompt": "a cat",
+                    "lora": [{"path": "%2e%2e/evil.safetensors", "multiplier": 1.0}],
+                },
+                {
+                    "model": "flux-img",
+                    "prompt": "a cat",
+                    "lora": [{"path": "escape.safetensors", "multiplier": 1.0}],
+                },
+                {
+                    "model": "flux-img",
+                    "prompt": "a cat",
+                    "lora": [{"path": "not_a_lora.txt", "multiplier": 1.0}],
+                },
+                {
+                    "model": "flux-img",
+                    "prompt": "a cat",
+                    "init_images": ["data:image/png;base64,AAA"],
+                },
+                {
+                    "model": "flux-img",
+                    "prompt": "a cat",
+                    "override_settings": {"x": 1},
+                },
+            ]
+            for body in bad_cases:
+                assert (
+                    await client.post("/v1/images/txt2img", headers=headers, json=body)
+                ).status_code == 400
+            nan_resp = await client.post(
+                "/v1/images/txt2img",
+                headers={**headers, "Content-Type": "application/json"},
+                content=b'{"model":"flux-img","prompt":"a","cfg_scale":NaN}',
             )
             bad_prof = await client.post(
                 "/v1/images/txt2img",
@@ -457,13 +508,15 @@ class TestSdStudioRoutes:
                 json={"model": "chat-default", "prompt": "a cat"},
             )
         assert ok.status_code == 200 and ok.json() == {"images": ["PNGDATA"]}
+        assert ok.headers["content-type"] == "application/json"
+        assert ok.headers["x-content-type-options"] == "nosniff"
         assert captured["url"] == "http://127.0.0.1:8080/upstream/flux/sdapi/v1/txt2img"
         assert captured["body"] == {
             "prompt": "a cat",
             "steps": 12,
             "lora": [{"path": "sub/beta.gguf", "multiplier": 0.8, "is_high_noise": True}],
         }
-        assert bad_lora.status_code == 400
+        assert nan_resp.status_code == 400
         assert bad_prof.status_code == 404
 
     async def test_img2img_and_upstream_err(
@@ -471,8 +524,9 @@ class TestSdStudioRoutes:
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ) -> None:
-        """Forwards img2img fields, validates init_images/strength, and returns 502 on failure."""
+        """Forwards img2img fields, validates images/strength, and returns 502 on failure."""
         set_router_env(monkeypatch)
+        (tmp_path / "alpha.safetensors").write_bytes(b"a")
         captured: dict[str, object] = {}
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -495,21 +549,35 @@ class TestSdStudioRoutes:
                     "lora": [{"path": "alpha.safetensors", "multiplier": 0.5}],
                 },
             )
-            missing_init = await client.post(
-                "/v1/images/img2img",
-                headers=headers,
-                json={"model": "flux-img", "prompt": "relight"},
-            )
-            bad_strength = await client.post(
-                "/v1/images/img2img",
-                headers=headers,
-                json={
+            bad_cases = [
+                {"model": "flux-img", "prompt": "relight"},
+                {
+                    "model": "flux-img",
+                    "prompt": "relight",
+                    "init_images": ["data:image/svg+xml;base64,AAA"],
+                },
+                {
+                    "model": "flux-img",
+                    "prompt": "relight",
+                    "init_images": ["http://evil.invalid/x.png"],
+                },
+                {
+                    "model": "flux-img",
+                    "prompt": "relight",
+                    "init_images": ["data:image/png;base64,AAA"],
+                    "mask": "",
+                },
+                {
                     "model": "flux-img",
                     "prompt": "relight",
                     "init_images": ["data:image/png;base64,AAA"],
                     "denoising_strength": 1.5,
                 },
-            )
+            ]
+            for body in bad_cases:
+                assert (
+                    await client.post("/v1/images/img2img", headers=headers, json=body)
+                ).status_code == 400
         assert ok.status_code == 200
         assert captured["url"] == "http://127.0.0.1:8080/upstream/flux/sdapi/v1/img2img"
         assert captured["body"] == {
@@ -519,8 +587,6 @@ class TestSdStudioRoutes:
             "denoising_strength": 0.6,
             "lora": [{"path": "alpha.safetensors", "multiplier": 0.5, "is_high_noise": False}],
         }
-        assert missing_init.status_code == 400
-        assert bad_strength.status_code == 400
 
         def fail_handler(_request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("down")

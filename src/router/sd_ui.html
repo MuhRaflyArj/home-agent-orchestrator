@@ -174,24 +174,24 @@
       <textarea id="negInput" style="min-height:48px"></textarea>
 
       <div id="img2imgControls" class="hidden">
-        <label for="initFile">Init Image (required for img2img)</label>
-        <input id="initFile" type="file" accept="image/*">
+        <label for="initFile">Init Image (PNG/JPEG/WebP, required for img2img)</label>
+        <input id="initFile" type="file" accept="image/png,image/jpeg,image/webp">
         <img id="initPreview" class="preview-img hidden" alt="Init preview">
 
-        <label for="maskFile">Mask Image (optional)</label>
-        <input id="maskFile" type="file" accept="image/*">
+        <label for="maskFile">Mask Image (PNG/JPEG/WebP, optional)</label>
+        <input id="maskFile" type="file" accept="image/png,image/jpeg,image/webp">
 
         <label for="strengthInput">Denoising Strength (<span id="strengthVal">0.75</span>)</label>
         <input id="strengthInput" type="range" min="0" max="1" step="0.05" value="0.75">
       </div>
 
       <div class="grid2">
-        <div><label for="widthInput">Width</label><input id="widthInput" type="number" value="1024" step="64"></div>
-        <div><label for="heightInput">Height</label><input id="heightInput" type="number" value="1024" step="64"></div>
-        <div><label for="stepsInput">Steps</label><input id="stepsInput" type="number" value="20" min="1"></div>
-        <div><label for="cfgInput">CFG Scale</label><input id="cfgInput" type="number" value="4.0" step="0.5"></div>
+        <div><label for="widthInput">Width</label><input id="widthInput" type="number" value="1024" min="64" max="4096" step="64"></div>
+        <div><label for="heightInput">Height</label><input id="heightInput" type="number" value="1024" min="64" max="4096" step="64"></div>
+        <div><label for="stepsInput">Steps</label><input id="stepsInput" type="number" value="20" min="1" max="200"></div>
+        <div><label for="cfgInput">CFG Scale</label><input id="cfgInput" type="number" value="4.0" min="0" max="50" step="0.5"></div>
         <div><label for="seedInput">Seed (-1 random)</label><input id="seedInput" type="number" value="-1"></div>
-        <div><label for="batchInput">Batch Size</label><input id="batchInput" type="number" value="1" min="1" max="8"></div>
+        <div><label for="batchInput">Batch Size</label><input id="batchInput" type="number" value="1" min="1" max="16"></div>
       </div>
 
       <label>LoRAs (deferred — sent only on Generate)</label>
@@ -241,16 +241,31 @@
       const gallery = document.getElementById("gallery");
       const infoBox = document.getElementById("infoBox");
 
+      const ALLOWED_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+      const DATA_IMG_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$/;
+      const RAW_B64_RE = /^[A-Za-z0-9+/=\s]+$/;
+
       let mode = "txt2img";
       let initDataUrl = "";
       let maskDataUrl = "";
       let loraRows = [];
 
-      const savedKey = sessionStorage.getItem("hao_router_key");
-      if (savedKey) apiKeyInput.value = savedKey;
-
       function setError(msg) { errorBox.textContent = msg || ""; }
       function setStatus(msg) { statusText.textContent = msg || ""; }
+
+      function numOr(el, fallback) {
+        const s = el.value.trim();
+        if (!s) return fallback;
+        const n = Number(s);
+        return Number.isFinite(n) ? n : fallback;
+      }
+
+      function normalizeImageData(raw) {
+        if (typeof raw !== "string" || !raw.trim()) return null;
+        if (DATA_IMG_RE.test(raw)) return raw;
+        if (RAW_B64_RE.test(raw)) return "data:image/png;base64," + raw;
+        return null;
+      }
 
       function setMode(next) {
         mode = next;
@@ -262,7 +277,6 @@
       async function postJson(path, body) {
         const key = apiKeyInput.value.trim();
         if (!key) throw new Error("Enter ROUTER_API_KEY first.");
-        sessionStorage.setItem("hao_router_key", key);
         const resp = await fetch(path, {
           method: "POST",
           headers: {
@@ -327,11 +341,14 @@
       }
 
       async function loadLoras(modelId) {
+        setError("");
         if (!modelId) { renderLoras([]); return; }
         try {
           const data = await postJson("/v1/images/loras", { model: modelId });
+          if (modelSelect.value !== modelId) return;
           renderLoras(Array.isArray(data.loras) ? data.loras : []);
         } catch (err) {
+          if (modelSelect.value !== modelId) return;
           renderLoras([]);
           setError(err.message);
         }
@@ -364,6 +381,9 @@
       }
 
       function readFileAsDataUrl(file) {
+        if (!ALLOWED_MIMES.has(file.type)) {
+          return Promise.reject(new Error("Only PNG, JPEG, and WebP images are supported."));
+        }
         return new Promise((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result || ""));
@@ -383,7 +403,7 @@
           .filter((r) => r.chk.checked)
           .map((r) => ({
             path: r.path,
-            multiplier: Number(r.mult.value) || 1.0,
+            multiplier: numOr(r.mult, 1.0),
             is_high_noise: Boolean(r.hn.checked)
           }));
 
@@ -391,12 +411,12 @@
           model,
           prompt,
           negative_prompt: negInput.value,
-          width: Number(widthInput.value) || 1024,
-          height: Number(heightInput.value) || 1024,
-          steps: Number(stepsInput.value) || 20,
-          cfg_scale: Number(cfgInput.value) || 4.0,
-          seed: Number(seedInput.value),
-          batch_size: Number(batchInput.value) || 1
+          width: numOr(widthInput, 1024),
+          height: numOr(heightInput, 1024),
+          steps: numOr(stepsInput, 20),
+          cfg_scale: numOr(cfgInput, 4.0),
+          seed: numOr(seedInput, -1),
+          batch_size: numOr(batchInput, 1)
         };
         if (selectedLoras.length) payload.lora = selectedLoras;
 
@@ -405,7 +425,7 @@
           if (!initDataUrl) { setError("Upload an init image for img2img."); return; }
           endpoint = "/v1/images/img2img";
           payload.init_images = [initDataUrl];
-          payload.denoising_strength = Number(strengthInput.value);
+          payload.denoising_strength = numOr(strengthInput, 0.75);
           if (maskDataUrl) payload.mask = maskDataUrl;
         }
 
@@ -415,8 +435,11 @@
           const data = await postJson(endpoint, payload);
           gallery.replaceChildren();
           const images = Array.isArray(data.images) ? data.images : [];
-          images.forEach((b64, idx) => {
-            const src = b64.startsWith("data:") ? b64 : ("data:image/png;base64," + b64);
+          let rendered = 0;
+          images.forEach((raw, idx) => {
+            const src = normalizeImageData(raw);
+            if (!src) return;
+            rendered += 1;
             const card = document.createElement("div");
             card.className = "result-item";
 
@@ -429,6 +452,7 @@
 
             const dl = document.createElement("a");
             dl.href = src;
+            dl.rel = "noopener noreferrer";
             dl.download = "sd-" + (idx + 1) + ".png";
             dl.textContent = "Download";
 
@@ -452,7 +476,7 @@
           } else {
             infoBox.classList.add("hidden");
           }
-          setStatus("Generated " + images.length + " image(s).");
+          setStatus("Generated " + rendered + " image(s).");
         } catch (err) {
           setStatus("");
           setError(err.message);
@@ -468,17 +492,28 @@
       strengthInput.addEventListener("input", () => { strengthVal.textContent = strengthInput.value; });
       initFile.addEventListener("change", async () => {
         if (!initFile.files || !initFile.files[0]) { initDataUrl = ""; initPreview.classList.add("hidden"); return; }
-        initDataUrl = await readFileAsDataUrl(initFile.files[0]);
-        initPreview.src = initDataUrl;
-        initPreview.classList.remove("hidden");
+        try {
+          initDataUrl = await readFileAsDataUrl(initFile.files[0]);
+          initPreview.src = initDataUrl;
+          initPreview.classList.remove("hidden");
+          setError("");
+        } catch (err) {
+          initDataUrl = "";
+          initPreview.classList.add("hidden");
+          setError(err.message);
+        }
       });
       maskFile.addEventListener("change", async () => {
         if (!maskFile.files || !maskFile.files[0]) { maskDataUrl = ""; return; }
-        maskDataUrl = await readFileAsDataUrl(maskFile.files[0]);
+        try {
+          maskDataUrl = await readFileAsDataUrl(maskFile.files[0]);
+          setError("");
+        } catch (err) {
+          maskDataUrl = "";
+          setError(err.message);
+        }
       });
       generateBtn.addEventListener("click", generate);
-
-      if (savedKey) loadModels();
     })();
   </script>
 </body>

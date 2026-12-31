@@ -73,7 +73,11 @@ class ProfileConfig(BaseModel):
         if (
             self.kind == "image"
             and self.model is not None
-            and any(ch in self.model for ch in ("/", "\\", "?", "#", "%"))
+            and (
+                self.model in {".", ".."}
+                or any(ch in self.model for ch in ("/", "\\", "?", "#", "%"))
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in self.model)
+            )
         ):
             raise ValueError(f"Invalid image model identifier: {self.model!r}")
         return self
