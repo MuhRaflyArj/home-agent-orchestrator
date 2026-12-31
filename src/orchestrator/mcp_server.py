@@ -5,16 +5,21 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import sqlite3
 import sys
 from pathlib import Path
 from typing import Any, TextIO, cast, get_args
+from urllib.parse import urlparse
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 
+from orchestrator.config import parse_loopback_listen
 from orchestrator.queue import JobStatus, JobStore, load_task_spec
 
 _MCP_PROTOCOL_VERSION = "2024-11-05"
+_JOB_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 _TOOLS: list[dict[str, Any]] = [
     {
@@ -68,9 +73,37 @@ _TOOLS: list[dict[str, Any]] = [
             "required": ["job_id"],
         },
     },
+    {
+        "name": "render_video",
+        "description": "Submit a storyboard JSON object or file to the loopback Remotion worker.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "storyboard": {"type": "object"},
+                "storyboard_file": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "get_render_status",
+        "description": "Return status metadata for a Remotion render job.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"job_id": {"type": "string"}},
+            "required": ["job_id"],
+        },
+    },
 ]
 
 _VALID_STATUSES = frozenset(get_args(JobStatus))
+
+
+def _validate_remotion_url(url: str) -> str:
+    parsed = urlparse(url.strip())
+    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port is None:
+        raise ValueError(f"Remotion URL must be strictly http://127.0.0.1:<port>, got {url!r}")
+    parse_loopback_listen(f"{parsed.hostname}:{parsed.port}")
+    return f"http://{parsed.hostname}:{parsed.port}"
 
 
 def _text_result(data: Any, *, is_error: bool = False) -> dict[str, Any]:
@@ -83,10 +116,44 @@ def _rpc_error(msg_id: Any, code: int, message: str) -> dict[str, Any]:
 
 
 class McpServer:
-    """Minimal MCP server backed by JobStore."""
+    """Minimal MCP server backed by JobStore and optional loopback Remotion worker."""
 
-    def __init__(self, store: JobStore) -> None:
+    def __init__(
+        self,
+        store: JobStore,
+        *,
+        remotion_url: str = "http://127.0.0.1:3001",
+        http_client: httpx.Client | None = None,
+    ) -> None:
         self.store = store
+        self.remotion_url = remotion_url
+        self.http_client = http_client
+
+    def _remotion_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        base_url = _validate_remotion_url(self.remotion_url)
+        token = os.environ.get("ROUTER_API_KEY", "").strip()
+        if not token:
+            raise ValueError("Missing required secret environment variable: ROUTER_API_KEY")
+        headers = {"Authorization": f"Bearer {token}"}
+        owns_client = self.http_client is None
+        client = self.http_client if self.http_client is not None else httpx.Client(timeout=30.0)
+        try:
+            resp = client.request(method, f"{base_url}{path}", headers=headers, json=payload)
+        finally:
+            if owns_client:
+                client.close()
+        if not 200 <= resp.status_code < 300:
+            raise ValueError(f"Remotion worker {method} {path} returned HTTP {resp.status_code}")
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError("Remotion worker returned non-object JSON response")
+        return data
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Execute a single registered MCP tool and return an MCP tool result."""
@@ -162,8 +229,42 @@ class McpServer:
                 )
                 return _text_result({"job_id": updated.job_id, "status": updated.status})
 
+            if name == "render_video":
+                storyboard = arguments.get("storyboard")
+                storyboard_file = arguments.get("storyboard_file")
+                if storyboard is None and storyboard_file is None:
+                    return _text_result(
+                        "Provide either 'storyboard' or 'storyboard_file'",
+                        is_error=True,
+                    )
+                if storyboard is None:
+                    loaded = json.loads(Path(str(storyboard_file)).read_text(encoding="utf-8"))
+                    if not isinstance(loaded, dict):
+                        return _text_result(
+                            "Storyboard file must contain a JSON object",
+                            is_error=True,
+                        )
+                    storyboard = loaded
+                elif not isinstance(storyboard, dict):
+                    return _text_result("'storyboard' must be a JSON object", is_error=True)
+                data = self._remotion_request("POST", "/renders", payload=storyboard)
+                return _text_result({"job_id": data.get("job_id"), "status": data.get("status")})
+
+            if name == "get_render_status":
+                job_id = str(arguments["job_id"])
+                if not _JOB_ID_RE.fullmatch(job_id):
+                    return _text_result(f"Invalid job_id: {job_id!r}", is_error=True)
+                return _text_result(self._remotion_request("GET", f"/renders/{job_id}"))
+
             return _text_result(f"Unknown tool: {name!r}", is_error=True)
-        except (FileNotFoundError, KeyError, ValueError, OSError, sqlite3.Error) as exc:
+        except (
+            FileNotFoundError,
+            KeyError,
+            ValueError,
+            OSError,
+            sqlite3.Error,
+            httpx.HTTPError,
+        ) as exc:
             return _text_result(str(exc), is_error=True)
 
     def handle_message(self, message: dict[str, Any]) -> dict[str, Any] | None:

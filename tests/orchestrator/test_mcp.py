@@ -28,7 +28,55 @@ class TestMcpProtocol:
             "get_job_report",
             "list_jobs",
             "approve_job",
+            "render_video",
+            "get_render_status",
         }
+
+    def test_remotion_tools(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Submits storyboards and polls render status against the loopback Remotion worker."""
+        monkeypatch.setenv("ROUTER_API_KEY", "mcp-remotion-secret")
+        calls: list[tuple[str, str, dict[str, object] | None]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.headers["authorization"] == "Bearer mcp-remotion-secret"
+            body = json.loads(request.content) if request.content else None
+            calls.append((request.method, request.url.path, body))
+            if request.method == "POST" and request.url.path == "/renders":
+                return httpx.Response(202, json={"job_id": "ren-abc123", "status": "queued"})
+            if request.method == "GET" and request.url.path == "/renders/ren-abc123":
+                return httpx.Response(200, json={"job_id": "ren-abc123", "status": "completed"})
+            return httpx.Response(404)
+
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            server = McpServer(store, http_client=client)
+            inline = server.call_tool(
+                "render_video",
+                {"storyboard": {"title": "Demo", "scenes": [{"title": "S1"}]}},
+            )
+            assert inline["isError"] is False
+            assert json.loads(inline["content"][0]["text"]) == {
+                "job_id": "ren-abc123",
+                "status": "queued",
+            }
+
+            sb_file = tmp_path / "storyboard.json"
+            sb_file.write_text('{"title":"FromFile","scenes":[{"title":"F1"}]}', encoding="utf-8")
+            from_file = server.call_tool("render_video", {"storyboard_file": str(sb_file)})
+            assert from_file["isError"] is False
+
+            status = server.call_tool("get_render_status", {"job_id": "ren-abc123"})
+            assert status["isError"] is False
+            assert json.loads(status["content"][0]["text"])["status"] == "completed"
+
+            bad_id = server.call_tool("get_render_status", {"job_id": "../evil"})
+            assert bad_id["isError"] is True
+
+        assert [c[1] for c in calls] == ["/renders", "/renders", "/renders/ren-abc123"]
+        monkeypatch.delenv("ROUTER_API_KEY", raising=False)
+        server_no_key = McpServer(store)
+        missing = server_no_key.call_tool("get_render_status", {"job_id": "ren-abc123"})
+        assert missing["isError"] is True
 
     def test_tool_flow(self, tmp_path: Path) -> None:
         """Enqueues, lists, inspects, and approves jobs through MCP tool calls."""
@@ -133,7 +181,7 @@ class TestMcpHttp:
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
             )
             assert ok.status_code == 200
-            assert len(ok.json()["result"]["tools"]) == 5
+            assert len(ok.json()["result"]["tools"]) == 7
 
     def test_cli_non_loopback(self, cli_runner: CliRunner, tmp_path: Path) -> None:
         """Refuses to start MCP HTTP transport on non-loopback host."""

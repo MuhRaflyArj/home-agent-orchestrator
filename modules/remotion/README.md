@@ -48,3 +48,35 @@ Render locally via the loopback router (`ROUTER_API_KEY` required):
 ```bash
 ROUTER_URL=http://127.0.0.1:4000 npm --prefix modules/remotion run render -- storyboard.json output.mp4
 ```
+
+## Render Worker (`127.0.0.1:3001`), `server-render` CLI & MCP Tools
+
+Run the concurrency-1 Fastify render worker (Bearer auth via `ROUTER_API_KEY`, strictly loopback-only):
+
+```bash
+REMOTION_LISTEN=127.0.0.1:3001 npm --prefix modules/remotion run worker
+```
+
+Or install it as a user-level background service (`systemd --user` / `launchd`):
+
+```bash
+uv run python -m orchestrator.services --service remotion --dry-run
+uv run python -m orchestrator.services --service remotion
+```
+
+Submit jobs via `server-render` (defaults to `http://127.0.0.1:3001`, pass `--local` for in-process rendering):
+
+```bash
+npm --prefix modules/remotion run server-render -- storyboard.json --out output.mp4
+```
+
+Endpoints: `GET /healthz` (unauth), `POST /renders` (202), `GET /renders`, `GET /renders/:jobId`, `GET /renders/:jobId/video` (`video/mp4`). Completed and failed job directories older than `job_retention_days` (default `7`) are pruned automatically.
+
+The unified MCP server (`hao mcp`) exposes `render_video` and `get_render_status` backed by this loopback worker.
+
+Run static checks (and optional live loopback smoke check):
+
+```bash
+./scripts/checks/remotion.sh
+./scripts/checks/remotion.sh --live --url http://127.0.0.1:3001
+```
