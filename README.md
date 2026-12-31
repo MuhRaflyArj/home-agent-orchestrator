@@ -70,12 +70,12 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    uv run hao mcp --transport stdio
    uv run hao mcp --transport http --host 127.0.0.1 --port 4001
    ```
-8. Sync host client configs for Hermes Agent, OpenCode, and Obsidian (see `clients/`):
+8. Optional client sync — only for clients enabled in `settings.yaml` (`clients:`; all `false` by default, so basic setup needs no client configuration):
    ```bash
    ./scripts/install/clients.sh --settings settings.example.yaml --dry-run
    uv run hao sync-configs
    ```
-9. Configure Docker-to-host router ingress (`apps/ingress/README.md`), then check or start enabled Docker app profiles:
+9. Optional Docker apps — only for apps enabled in `settings.yaml` (`apps:`; all `false` by default, so basic setup needs no Docker). Configure Docker-to-host router ingress (`apps/ingress/README.md`) only for router-using apps (open-webui, firecrawl, khoj, paperclip), then check or start enabled Docker app profiles:
    ```bash
    ./scripts/checks/apps.sh --settings settings.example.yaml --all
    ./scripts/install/apps.sh --settings settings.example.yaml --dry-run
@@ -85,7 +85,7 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
 10. Built-in `sd-server` Image Studio UI (served by the loopback Model Router):
     - Open `http://127.0.0.1:4000/sd` (offline single-page UI, deferred LoRA selection).
     - JSON-only Bearer-authenticated endpoints (no URL query params): `POST /v1/images/models`, `POST /v1/images/loras`, `POST /v1/images/txt2img`, `POST /v1/images/img2img` (scoped strictly to `kind: "image"` profiles in `settings.yaml`).
-11. Install, run, and verify the isolated Node 22 Remotion workspace & render worker (`127.0.0.1:3001`, see `modules/remotion/README.md`):
+11. Optional, opt-in (disabled by default in `settings.example.yaml`): Install, run, and verify the isolated Node 22 Remotion workspace & render worker (`127.0.0.1:3001`, see `modules/remotion/README.md`):
     ```bash
     ./scripts/install/remotion.sh
     npm --prefix modules/remotion run worker
@@ -94,7 +94,7 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
     ./scripts/checks/remotion.sh --live --url http://127.0.0.1:3001
     ```
     MCP tools added on `hao mcp`: `render_video`, `get_render_status`.
-12. Install and validate the ComfyUI workflow suite (optional, see `modules/comfyui/README.md`):
+12. Optional, opt-in (disabled by default in `settings.example.yaml`): Install and validate the ComfyUI workflow suite (see `modules/comfyui/README.md`):
     ```bash
     ./scripts/install/comfyui.sh --dry-run
     ./scripts/install/comfyui.sh

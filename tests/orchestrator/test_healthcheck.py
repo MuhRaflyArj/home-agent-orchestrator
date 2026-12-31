@@ -60,9 +60,16 @@ class TestHealthcheckLiveAndE2E:
                 return httpx.Response(200, json={"system": {}})
             return httpx.Response(404)
 
+        enabled = tmp_path / "settings-enabled.yaml"
+        enabled.write_text(
+            (REPO_ROOT / "settings.example.yaml")
+            .read_text(encoding="utf-8")
+            .replace("enabled: false", "enabled: true"),
+            encoding="utf-8",
+        )
         with httpx.Client(transport=httpx.MockTransport(ok_handler)) as http:
             checks = run_healthcheck(
-                REPO_ROOT / "settings.example.yaml",
+                enabled,
                 tmp_path / "missing.env",
                 live=True,
                 live_comfyui=True,
@@ -74,7 +81,7 @@ class TestHealthcheckLiveAndE2E:
         assert by_name["comfyui"].status == "PASS"
 
         bad_host = run_healthcheck(
-            REPO_ROOT / "settings.example.yaml",
+            enabled,
             tmp_path / "missing.env",
             live=True,
             router_url="http://0.0.0.0:4000",

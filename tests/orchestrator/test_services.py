@@ -125,8 +125,15 @@ class TestRouterServices:
         fake_npm.chmod(0o755)
         monkeypatch.setattr(shutil, "which", lambda name: str(fake_npm) if name == "npm" else None)
         monkeypatch.setattr(platform, "system", lambda: "Linux")
+        enabled = tmp_path / "settings-remotion.yaml"
+        enabled.write_text(
+            (REPO_ROOT / "settings.example.yaml")
+            .read_text(encoding="utf-8")
+            .replace("enabled: false", "enabled: true"),
+            encoding="utf-8",
+        )
         rendered = install_service(
-            settings_path=REPO_ROOT / "settings.example.yaml",
+            settings_path=enabled,
             env_file=tmp_path / ".env",
             service="remotion",
             dry_run=True,

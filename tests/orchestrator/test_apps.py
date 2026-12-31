@@ -203,6 +203,12 @@ services:
 
 
 class TestAppsCli:
+    def test_example_defaults_select_no_profiles(self) -> None:
+        """Example settings enable no apps, so install resolves to no profiles."""
+        from orchestrator.config import load_settings
+
+        assert resolve_profiles(load_settings(REPO_ROOT / "settings.example.yaml")) == []
+
     def test_install_dry_run(
         self,
         tmp_path: Path,
@@ -225,6 +231,8 @@ class TestAppsCli:
                 str(REPO_ROOT / "settings.example.yaml"),
                 "--env-file",
                 str(tmp_path / "missing.env"),
+                "--profile",
+                "open-webui",
                 "--dry-run",
             ]
         )
@@ -253,6 +261,8 @@ class TestAppsCli:
                 str(REPO_ROOT / "settings.example.yaml"),
                 "--env-file",
                 str(env_file),
+                "--profile",
+                "open-webui",
             ]
         )
         assert code == 1
@@ -266,6 +276,8 @@ class TestAppsCli:
                 str(REPO_ROOT / "settings.example.yaml"),
                 "--env-file",
                 str(env_file),
+                "--profile",
+                "open-webui",
             ]
         )
         assert code2 == 1

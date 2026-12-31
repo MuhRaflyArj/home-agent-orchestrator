@@ -42,12 +42,14 @@ class TestTemplates:
         assert all(isinstance(enabled, bool) for enabled in data["apps"].values())
         assert all(isinstance(enabled, bool) for enabled in data["clients"].values())
         assert data["modules"]["remotion"] == {
-            "enabled": True,
+            "enabled": False,
             "listen": "127.0.0.1:3001",
             "hw_accel": True,
             "job_retention_days": 7,
         }
-        assert data["modules"]["comfyui"] == {"enabled": True}
+        assert data["modules"]["comfyui"] == {"enabled": False}
+        assert not any(data["apps"].values()), "example apps must be opt-in"
+        assert not any(data["clients"].values()), "example clients must be opt-in"
 
 
 class TestSettingsConfig:
@@ -61,11 +63,13 @@ class TestSettingsConfig:
         assert settings.profiles["image"].kind == "image"
         assert settings.profiles["comfyui"].path == "/upstream/comfyui"
         assert settings.apps["qdrant"] is False
-        assert settings.clients["hermes"] is True
+        assert not any(settings.apps.values())
+        assert not any(settings.clients.values())
+        assert settings.modules.remotion.enabled is False
         assert settings.modules.remotion.listen == "127.0.0.1:3001"
         assert settings.modules.remotion.hw_accel is True
         assert settings.modules.remotion.job_retention_days == 7
-        assert settings.modules.comfyui.enabled is True
+        assert settings.modules.comfyui.enabled is False
 
     @pytest.mark.parametrize(
         "bad_listen",
