@@ -4,7 +4,7 @@
   "schemaVersion": 39,
   "version": 1,
   "refresh": "30s",
-  "tags": ["hao", "layer1", "layer2"],
+  "tags": ["hao", "layer1-proposed", "layer2"],
   "time": { "from": "now-1h", "to": "now" },
   "panels": [
     {
@@ -60,7 +60,7 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "Layer 1 GPU VRAM Usage Ratio",
+      "title": "Layer 1 GPU VRAM Usage Ratio (proposed)",
       "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "Prometheus" },
       "targets": [

@@ -11,7 +11,7 @@ Versioned contract between `home-inference-rig` (Repo 1, Layer 1) and `home-agen
 > metrics are implemented independently and available without any
 > HIR counters.
 
-Repo 1 stays lightweight and Docker-free by persisting cumulative counters in a local SQLite WAL ledger (`usage.db`) and exposing a Prometheus `/metrics` endpoint strictly on `127.0.0.1` (or tailnet-only ingress). Repo 2's optional `--profile observability` stack scrapes those metrics alongside Layer 2 router metrics.
+In the proposed design, Repo 1 stays lightweight and Docker-free by persisting cumulative counters in a local SQLite WAL ledger (`usage.db`) and exposing a Prometheus `/metrics` endpoint strictly on `127.0.0.1` (or tailnet-only ingress). Once implemented and enabled, Repo 2's optional `--profile observability` stack would scrape those metrics alongside Layer 2 router metrics.
 
 ## Contract Version & Security Rules
 

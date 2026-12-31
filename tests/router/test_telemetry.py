@@ -182,10 +182,13 @@ class TestRouterTelemetryRoutes:
     def test_contract_doc_labels_proposed(self) -> None:
         """Labels the HIR contract PROPOSED and HAO Layer 2 metrics AVAILABLE in the doc."""
         text = (REPO_ROOT / "docs" / "telemetry-contract.md").read_text(encoding="utf-8")
-        assert "PROPOSED (Layer 1)" in text
-        assert "AVAILABLE (Layer 2)" in text
-        assert "no implementation of the named `hir_*` counters was" in text
-        assert "hao_router_up" in text
+        normalized = " ".join(
+            stripped for line in text.splitlines() if (stripped := line.lstrip(">").strip())
+        )
+        assert "PROPOSED (Layer 1)" in normalized
+        assert "AVAILABLE (Layer 2)" in normalized
+        assert "no implementation of the named `hir_*` counters was found" in normalized
+        assert "hao_router_up" in normalized
 
 
 class TestObservabilityDefaults:
