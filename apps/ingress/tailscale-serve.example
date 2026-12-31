@@ -1,0 +1,12 @@
+# Default Docker-to-host ingress using Tailscale Serve HTTPS.
+# Replace <host>.<tailnet>.ts.net with your tailnet MagicDNS hostname (do not commit real hostnames).
+
+# 1. Serve the loopback Model Router over tailnet-only HTTPS:
+tailscale serve --bg --https=443 http://127.0.0.1:4000
+
+# 2. Verify active Tailscale Serve mapping:
+tailscale serve status
+
+# 3. Put the HTTPS origin (no trailing /v1) in .env (chmod 600):
+# ROUTER_DOCKER_URL=https://<host>.<tailnet>.ts.net
+# ROUTER_API_KEY=<token_here>

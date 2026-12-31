@@ -1,0 +1,17 @@
+# Bridge-scoped Caddy proxy exposing the loopback Model Router to the hao-apps Docker network.
+# NEVER replace {$DOCKER_BRIDGE_IP} with 0.0.0.0.
+# Inspect the gateway IP with:
+#   docker network inspect hao-apps -f '{{(index .IPAM.Config 0).Gateway}}'
+# Then run:
+#   DOCKER_BRIDGE_IP=<gateway-ip> caddy run --config apps/ingress/Caddyfile.bridge.example
+# And set ROUTER_DOCKER_URL=http://<gateway-ip>:4000 in .env (0600).
+
+http://{$DOCKER_BRIDGE_IP}:4000 {
+	reverse_proxy 127.0.0.1:4000 {
+		flush_interval -1
+		transport http {
+			read_timeout 600s
+			write_timeout 600s
+		}
+	}
+}

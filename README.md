@@ -75,6 +75,12 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    ./scripts/install/clients.sh --settings settings.example.yaml --dry-run
    uv run hao sync-configs
    ```
+9. Configure Docker-to-host router ingress (`apps/ingress/README.md`), then check or start enabled Docker app profiles:
+   ```bash
+   ./scripts/checks/apps.sh --settings settings.example.yaml --all
+   ./scripts/install/apps.sh --settings settings.example.yaml --dry-run
+   ./scripts/install/apps.sh
+   ```
 
 ## Verification Gate
 

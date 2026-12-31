@@ -62,6 +62,9 @@ jobs:
             shellcheck -x -P SCRIPTDIR "${all_sh[@]}"
           fi
 
+      - name: Validate Docker Compose apps
+        run: ./scripts/checks/apps.sh --settings settings.example.yaml --all
+
       - name: Guard against tracked secrets or private files
         run: |
           bad="$(git ls-files '.env' '**/.env' '*.env.local' '**/*.env.local' 'settings.yaml' '**/settings.yaml' 'AGENTS.md' 'agents/')"
