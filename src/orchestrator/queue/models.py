@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -107,6 +107,7 @@ class JobRecord:
     error: str | None
     created_at: str
     updated_at: str
+    input_json: dict[str, Any] = field(default_factory=dict)
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:

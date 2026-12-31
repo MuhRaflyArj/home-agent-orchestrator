@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     attempts INTEGER NOT NULL DEFAULT 0,
     review_rounds INTEGER NOT NULL DEFAULT 0,
     checkpoint_json TEXT NOT NULL DEFAULT '{}',
+    input_json TEXT NOT NULL DEFAULT '{}',
     error TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -42,6 +43,10 @@ def _now_iso() -> str:
 
 
 def _row_to_record(row: sqlite3.Row) -> JobRecord:
+    try:
+        input_json = dict(json.loads(str(row["input_json"])))
+    except (IndexError, KeyError):
+        input_json = {}
     return JobRecord(
         job_id=str(row["job_id"]),
         task_id=str(row["task_id"]),
@@ -53,6 +58,7 @@ def _row_to_record(row: sqlite3.Row) -> JobRecord:
         attempts=int(row["attempts"]),
         review_rounds=int(row["review_rounds"]),
         checkpoint=dict(json.loads(str(row["checkpoint_json"]))),
+        input_json=input_json,
         error=str(row["error"]) if row["error"] is not None else None,
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
@@ -90,6 +96,10 @@ class JobStore:
         with closing(self._connect()) as conn, conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_SCHEMA)
+            # Migration: DBs created before input_json existed lack the column.
+            columns = {str(r[1]) for r in conn.execute("PRAGMA table_info(jobs)")}
+            if "input_json" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN input_json TEXT NOT NULL DEFAULT '{}'")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10.0)
@@ -111,6 +121,7 @@ class JobStore:
         *,
         job_id: str | None = None,
         depends_on: list[str] | None = None,
+        prompt: str | None = None,
     ) -> JobRecord:
         """Insert a queued job, reject cyclic/duplicate IDs, and create job directories."""
         jid = validate_safe_id(job_id or f"{task.id}-{uuid.uuid4().hex[:8]}", "job id")
@@ -135,8 +146,8 @@ class JobStore:
                     INSERT INTO jobs (
                         job_id, task_id, title, status, worker, profile,
                         depends_on_json, attempts, review_rounds, checkpoint_json,
-                        error, created_at, updated_at
-                    ) VALUES (?, ?, ?, 'queued', ?, ?, ?, 0, 0, '{}', NULL, ?, ?)
+                        input_json, error, created_at, updated_at
+                    ) VALUES (?, ?, ?, 'queued', ?, ?, ?, 0, 0, '{}', ?, NULL, ?, ?)
                     """,
                     (
                         jid,
@@ -145,6 +156,13 @@ class JobStore:
                         task.worker,
                         task.profile,
                         json.dumps(list(deps)),
+                        json.dumps(
+                            {
+                                "task": task.model_dump(mode="json"),
+                                "prompt": prompt if prompt is not None else task.title,
+                                "depends_on": list(deps),
+                            }
+                        ),
                         now,
                         now,
                     ),
@@ -170,6 +188,26 @@ class JobStore:
         if row is None:
             raise KeyError(f"Unknown job: {job_id!r}")
         return _row_to_record(row)
+
+    def runnable_input(self, job_id: str) -> tuple[TaskSpec, str]:
+        """Return the persisted (task, prompt) for a job, synthesizing legacy rows."""
+        rec = self.get(job_id)
+        stored = rec.input_json.get("task")
+        if isinstance(stored, dict):
+            task = TaskSpec.model_validate(stored)
+            deps = rec.input_json.get("depends_on")
+            if isinstance(deps, list) and list(deps) != task.depends_on:
+                task = task.model_copy(update={"depends_on": list(deps)})
+            prompt = rec.input_json.get("prompt")
+            return task, str(prompt) if prompt is not None else task.title
+        task = TaskSpec(
+            id=rec.task_id,
+            title=rec.title,
+            worker=rec.worker,
+            profile=rec.profile,
+            depends_on=list(rec.depends_on),
+        )
+        return task, rec.title
 
     def list_jobs(self, status: JobStatus | None = None) -> list[JobRecord]:
         """List jobs ordered by creation time, optionally filtered by status."""

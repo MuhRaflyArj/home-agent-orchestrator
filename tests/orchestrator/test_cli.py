@@ -191,6 +191,87 @@ class TestQueueCli:
         assert logs.exit_code == 0 and "log ok" in logs.output
 
 
+class TestRunByJobIdCli:
+    def test_enqueue_restart_run_by_id(
+        self, cli_runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Enqueue, reopen the store, and run by ID producing one completed record."""
+        monkeypatch.setenv("ROUTER_API_KEY", "test-key")
+        from orchestrator.queue import JobStore
+
+        db = tmp_path / "hao.db"
+        jobs_dir = tmp_path / "jobs"
+        task_dir = tmp_path / "task"
+        task_dir.mkdir()
+        (task_dir / "task.yaml").write_text("id: demo\ntitle: Demo\n", encoding="utf-8")
+        (task_dir / "prompt.md").write_text("saved prompt\n", encoding="utf-8")
+
+        enq = cli_runner.invoke(
+            app,
+            [
+                "enqueue",
+                str(task_dir / "task.yaml"),
+                "--job-id",
+                "j1",
+                "--db",
+                str(db),
+                "--jobs-dir",
+                str(jobs_dir),
+            ],
+        )
+        assert enq.exit_code == 0, enq.output
+
+        # Simulate a restart: a fresh JobStore must already hold the prompt.
+        assert JobStore(db, jobs_dir).runnable_input("j1")[1] == "saved prompt\n"
+
+        seen: list[tuple[str, str]] = []
+
+        async def fake_execute(store, task, job_id, **kwargs):
+            seen.append((job_id, kwargs["prompt"]))
+            return store.update_status(job_id, "completed")
+
+        monkeypatch.setattr(cli, "execute_job", fake_execute)
+
+        result = cli_runner.invoke(
+            app,
+            [
+                "run",
+                "j1",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--db",
+                str(db),
+                "--jobs-dir",
+                str(jobs_dir),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert seen == [("j1", "saved prompt\n")]
+        jobs = JobStore(db, jobs_dir).list_jobs()
+        assert len(jobs) == 1 and jobs[0].status == "completed"
+
+    def test_unknown_job_id(
+        self, cli_runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Exits with code 1 for a job ID that was never enqueued."""
+        monkeypatch.setenv("ROUTER_API_KEY", "test-key")
+        result = cli_runner.invoke(
+            app,
+            [
+                "run",
+                "missing",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--db",
+                str(tmp_path / "hao.db"),
+                "--jobs-dir",
+                str(tmp_path / "jobs"),
+            ],
+        )
+        assert result.exit_code == 1
+        assert "missing" in result.output
+
+
 class TestSyncConfigsCli:
     def test_dry_run(
         self,

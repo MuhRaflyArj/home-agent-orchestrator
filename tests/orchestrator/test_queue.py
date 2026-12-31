@@ -143,3 +143,49 @@ class TestJobStore:
         store.enqueue(TaskSpec(id="a", title="A"), job_id="a", depends_on=["ghost"])
         assert store.next_runnable() is None
         assert store.get("a").status == "blocked"
+
+    def test_persists_runnable_input(self, tmp_path: Path) -> None:
+        """Persists full task, prompt, and checks so a fresh store can resume a job."""
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        task = TaskSpec(
+            id="demo",
+            title="Demo",
+            worker="api",
+            profile="code-worker",
+            checks=[{"name": "unit", "kind": "shell", "command": "pytest"}],
+        )
+        store.enqueue(task, job_id="j1", prompt="do the thing")
+        reopened = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        restored, prompt = reopened.runnable_input("j1")
+        assert prompt == "do the thing"
+        assert restored == task
+        assert restored.checks[0].command == "pytest"
+
+    def test_migrates_legacy_db(self, tmp_path: Path) -> None:
+        """Adds input_json to pre-existing DBs and synthesizes runnable input."""
+        import sqlite3
+
+        db = tmp_path / "hao.db"
+        conn = sqlite3.connect(db)
+        conn.executescript(
+            "CREATE TABLE jobs (job_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, "
+            "title TEXT NOT NULL, status TEXT NOT NULL, worker TEXT NOT NULL, "
+            "profile TEXT NOT NULL, depends_on_json TEXT NOT NULL, attempts INTEGER NOT NULL "
+            "DEFAULT 0, review_rounds INTEGER NOT NULL DEFAULT 0, "
+            "checkpoint_json TEXT NOT NULL DEFAULT '{}', error TEXT, "
+            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL);"
+        )
+        conn.execute(
+            "INSERT INTO jobs VALUES ('old', 'legacy', 'Legacy', 'queued', 'api', "
+            "'code-worker', '[]', 0, 0, '{}', NULL, '2026-01-01', '2026-01-01')"
+        )
+        conn.commit()
+        conn.close()
+        store = JobStore(db, tmp_path / "jobs")
+        task, prompt = store.runnable_input("old")
+        assert task.id == "legacy"
+        assert task.worker == "api"
+        assert prompt == "Legacy"
+        # New enqueues still work on the migrated DB.
+        store.enqueue(TaskSpec(id="new", title="New"), job_id="n1", prompt="hi")
+        assert store.runnable_input("n1")[1] == "hi"
