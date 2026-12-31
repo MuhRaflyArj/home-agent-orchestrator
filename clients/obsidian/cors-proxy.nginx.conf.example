@@ -1,0 +1,47 @@
+# Loopback-only CORS proxy in front of the Model Router (127.0.0.1:4000) for Obsidian.
+# Allows only app://obsidian.md and capacitor://localhost origins.
+# For remote or mobile access, replace listen with a TLS-terminated server block behind Tailscale Serve.
+
+map $http_origin $obsidian_cors_origin {
+    default "";
+    "app://obsidian.md" "app://obsidian.md";
+    "capacitor://localhost" "capacitor://localhost";
+}
+
+server {
+    listen 127.0.0.1:4040;
+    server_name 127.0.0.1;
+
+    location / {
+        if ($request_method = OPTIONS) {
+            set $preflight_check "O";
+        }
+        if ($obsidian_cors_origin != "") {
+            set $preflight_check "${preflight_check}A";
+        }
+        if ($preflight_check = "OA") {
+            add_header Access-Control-Allow-Origin $obsidian_cors_origin always;
+            add_header Access-Control-Allow-Methods "GET, POST, OPTIONS" always;
+            add_header Access-Control-Allow-Headers "Authorization, Content-Type" always;
+            add_header Access-Control-Max-Age "86400" always;
+            add_header Vary "Origin" always;
+            return 204;
+        }
+        if ($request_method = OPTIONS) {
+            return 403;
+        }
+
+        add_header Access-Control-Allow-Origin $obsidian_cors_origin always;
+        add_header Access-Control-Allow-Headers "Authorization, Content-Type" always;
+        add_header Vary "Origin" always;
+
+        proxy_pass http://127.0.0.1:4000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+}

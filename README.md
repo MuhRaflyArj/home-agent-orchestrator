@@ -70,6 +70,11 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    uv run hao mcp --transport stdio
    uv run hao mcp --transport http --host 127.0.0.1 --port 4001
    ```
+8. Sync host client configs for Hermes Agent, OpenCode, and Obsidian (see `clients/`):
+   ```bash
+   ./scripts/install/clients.sh --settings settings.example.yaml --dry-run
+   uv run hao sync-configs
+   ```
 
 ## Verification Gate
 

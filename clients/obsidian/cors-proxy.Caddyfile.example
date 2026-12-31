@@ -1,0 +1,38 @@
+# Loopback-only CORS proxy in front of the Model Router (127.0.0.1:4000) for Obsidian.
+# Allows only app://obsidian.md and capacitor://localhost origins.
+# For remote or mobile access, terminate TLS on a Tailscale Serve hostname instead of binding 0.0.0.0.
+
+http://127.0.0.1:4040 {
+	@obsidian_origin header_regexp origin Origin ^(app://obsidian\.md|capacitor://localhost)$
+
+	@obsidian_preflight {
+		method OPTIONS
+		header_regexp origin Origin ^(app://obsidian\.md|capacitor://localhost)$
+	}
+	handle @obsidian_preflight {
+		header Access-Control-Allow-Origin "{re.origin.1}"
+		header Access-Control-Allow-Methods "GET, POST, OPTIONS"
+		header Access-Control-Allow-Headers "Authorization, Content-Type"
+		header Access-Control-Max-Age "86400"
+		header Vary "Origin"
+		respond "" 204
+	}
+
+	@other_preflight method OPTIONS
+	handle @other_preflight {
+		respond 403
+	}
+
+	handle {
+		header @obsidian_origin Access-Control-Allow-Origin "{re.origin.1}"
+		header @obsidian_origin Access-Control-Allow-Headers "Authorization, Content-Type"
+		header Vary "Origin"
+		reverse_proxy 127.0.0.1:4000 {
+			flush_interval -1
+			transport http {
+				read_timeout 600s
+				write_timeout 600s
+			}
+		}
+	}
+}

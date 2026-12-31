@@ -45,6 +45,7 @@ jobs:
         run: |
           uv run python -c "import pathlib, yaml; yaml.safe_load(pathlib.Path('settings.example.yaml').read_text(encoding='utf-8'))"
           uv run hao config check --settings settings.example.yaml --allow-missing-secrets
+          uv run hao sync-configs --settings settings.example.yaml --dry-run >/dev/null
 
       - name: Check shell scripts
         run: |
