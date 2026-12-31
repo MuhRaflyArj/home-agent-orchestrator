@@ -237,6 +237,55 @@ class TestSyncClientConfigs:
                     hermes_dir=tmp_path / "hermes",
                 )
 
+    def test_invalid_key_leaves_files_unchanged(self, tmp_path: Path) -> None:
+        """An invalid router token raises before any selected file is written."""
+        settings = _make_settings()
+        hermes_dir = tmp_path / "hermes"
+        hermes_dir.mkdir()
+        (hermes_dir / "config.yaml").write_text("theme: dark\n", encoding="utf-8")
+        (hermes_dir / ".env").write_text("CUSTOM_VAR=keep\n", encoding="utf-8")
+        opencode_path = tmp_path / "opencode.json"
+        opencode_path.write_text('{"theme": "dark"}\n', encoding="utf-8")
+        obsidian_path = tmp_path / "obsidian.json"
+        obsidian_path.write_text('{"custom": true}\n', encoding="utf-8")
+
+        for bad_key in (None, "<token_here>"):
+            with pytest.raises(RuntimeError, match="ROUTER_API_KEY"):
+                sync_client_configs(
+                    settings,
+                    router_api_key=bad_key,
+                    hermes_dir=hermes_dir,
+                    opencode_path=opencode_path,
+                    obsidian_path=obsidian_path,
+                )
+
+        assert (hermes_dir / "config.yaml").read_text(encoding="utf-8") == "theme: dark\n"
+        assert (hermes_dir / ".env").read_text(encoding="utf-8") == "CUSTOM_VAR=keep\n"
+        assert opencode_path.read_text(encoding="utf-8") == '{"theme": "dark"}\n'
+        assert obsidian_path.read_text(encoding="utf-8") == '{"custom": true}\n'
+
+    def test_later_error_leaves_earlier_files_unchanged(self, tmp_path: Path) -> None:
+        """A malformed later client config raises before earlier files are written."""
+        settings = _make_settings()
+        hermes_dir = tmp_path / "hermes"
+        hermes_dir.mkdir()
+        (hermes_dir / "config.yaml").write_text("theme: dark\n", encoding="utf-8")
+        opencode_path = tmp_path / "opencode.json"
+        opencode_path.write_text("{bad json", encoding="utf-8")
+
+        with pytest.raises(ValueError, match="Invalid JSON"):
+            sync_client_configs(
+                settings,
+                router_api_key="test-token",
+                hermes_dir=hermes_dir,
+                opencode_path=opencode_path,
+                obsidian_path=tmp_path / "obsidian.json",
+            )
+
+        assert (hermes_dir / "config.yaml").read_text(encoding="utf-8") == "theme: dark\n"
+        assert not (hermes_dir / ".env").exists()
+        assert not (tmp_path / "obsidian.json").exists()
+
     def test_filter_and_disabled(self, tmp_path: Path) -> None:
         """Honors settings.clients flags, only filter, and rejects unknown client names."""
         settings = _make_settings(clients={"hermes": False, "opencode": True, "obsidian": True})

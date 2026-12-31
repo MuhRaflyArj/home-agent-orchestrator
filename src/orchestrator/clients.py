@@ -339,7 +339,9 @@ def sync_client_configs(
         Path.home() / ".config" / "home-agent-orchestrator" / "obsidian.json"
     )
 
-    results: list[SyncFileResult] = []
+    # Prepare and validate every selected file first, so an error (invalid
+    # router token, malformed existing config, ...) leaves all files unchanged.
+    planned: list[tuple[str, Path, str, int | None, str]] = []
     for client in SUPPORTED_CLIENTS:
         if only is not None and client not in only:
             continue
@@ -348,25 +350,21 @@ def sync_client_configs(
 
         if client == "hermes":
             config_path = resolved_hermes_dir / "config.yaml"
-            existing_yaml = _load_existing_yaml(config_path)
             rendered_yaml = yaml.safe_dump(
-                build_hermes_config(settings, repo_root=repo_root, existing=existing_yaml),
+                build_hermes_config(
+                    settings,
+                    repo_root=repo_root,
+                    existing=_load_existing_yaml(config_path),
+                ),
                 sort_keys=False,
                 default_flow_style=False,
             )
-            results.append(
-                SyncFileResult(
-                    client="hermes",
-                    path=config_path,
-                    status=_write_if_changed(config_path, rendered_yaml, dry_run=dry_run),
-                    preview=rendered_yaml,
-                )
-            )
+            planned.append(("hermes", config_path, rendered_yaml, None, rendered_yaml))
 
             env_path = resolved_hermes_dir / ".env"
             redacted_env = build_hermes_env(settings, router_api_key="<ROUTER_API_KEY>")
             if dry_run:
-                env_status: SyncStatus = "dry-run"
+                planned.append(("hermes", env_path, redacted_env, 0o600, redacted_env))
             else:
                 key = (router_api_key or "").strip()
                 if not key or key == _PLACEHOLDER_TOKEN:
@@ -379,51 +377,30 @@ def sync_client_configs(
                     router_api_key=key,
                     existing_text=existing_env,
                 )
-                env_status = _write_if_changed(env_path, rendered_env, mode=0o600)
-            results.append(
-                SyncFileResult(
-                    client="hermes",
-                    path=env_path,
-                    status=env_status,
-                    preview=redacted_env,
-                )
-            )
+                planned.append(("hermes", env_path, rendered_env, 0o600, redacted_env))
 
         elif client == "opencode":
-            existing_json = _load_existing_json(resolved_opencode_path)
             rendered_json = (
                 json.dumps(
-                    build_opencode_config(settings, repo_root=repo_root, existing=existing_json),
+                    build_opencode_config(
+                        settings,
+                        repo_root=repo_root,
+                        existing=_load_existing_json(resolved_opencode_path),
+                    ),
                     indent=2,
                 )
                 + "\n"
             )
-            results.append(
-                SyncFileResult(
-                    client="opencode",
-                    path=resolved_opencode_path,
-                    status=_write_if_changed(
-                        resolved_opencode_path,
-                        rendered_json,
-                        dry_run=dry_run,
-                    ),
-                    preview=rendered_json,
-                )
-            )
+            planned.append(("opencode", resolved_opencode_path, rendered_json, None, rendered_json))
 
         elif client == "obsidian":
             rendered_obsidian = json.dumps(build_obsidian_config(settings), indent=2) + "\n"
-            results.append(
-                SyncFileResult(
-                    client="obsidian",
-                    path=resolved_obsidian_path,
-                    status=_write_if_changed(
-                        resolved_obsidian_path,
-                        rendered_obsidian,
-                        dry_run=dry_run,
-                    ),
-                    preview=rendered_obsidian,
-                )
+            planned.append(
+                ("obsidian", resolved_obsidian_path, rendered_obsidian, None, rendered_obsidian)
             )
 
+    results: list[SyncFileResult] = []
+    for client, path, content, mode, preview in planned:
+        status = "dry-run" if dry_run else _write_if_changed(path, content, mode=mode)
+        results.append(SyncFileResult(client=client, path=path, status=status, preview=preview))
     return results
