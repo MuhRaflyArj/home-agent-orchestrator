@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from conftest import REPO_ROOT
 from orchestrator.services import (
@@ -125,8 +126,12 @@ class TestRouterServices:
         fake_npm.chmod(0o755)
         monkeypatch.setattr(shutil, "which", lambda name: str(fake_npm) if name == "npm" else None)
         monkeypatch.setattr(platform, "system", lambda: "Linux")
+        data = yaml.safe_load((REPO_ROOT / "settings.example.yaml").read_text(encoding="utf-8"))
+        data["modules"]["remotion"]["enabled"] = True
+        enabled = tmp_path / "settings-remotion.yaml"
+        enabled.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
         rendered = install_service(
-            settings_path=REPO_ROOT / "settings.example.yaml",
+            settings_path=enabled,
             env_file=tmp_path / ".env",
             service="remotion",
             dry_run=True,

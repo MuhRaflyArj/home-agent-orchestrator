@@ -53,28 +53,31 @@ profiles:
     endpoint: primary
     path: "/upstream/comfyui"
 
+# Opt-in only: basic setup needs just the router and one local task.
+# Enable an entry to have install/sync commands select it; examples below
+# are kept for when you opt in (set to true in your local settings.yaml).
 apps:
-  open_webui: true
-  searxng: true
-  dify: true
-  khoj: true
-  paperclip: true
-  penpot: true
-  firecrawl: true
+  open_webui: false
+  searxng: false
+  dify: false
+  khoj: false
+  paperclip: false
+  penpot: false
+  firecrawl: false
   qdrant: false
   ntfy: false
   observability: false
 
 clients:
-  hermes: true
-  opencode: true
-  obsidian: true
+  hermes: false
+  opencode: false
+  obsidian: false
 
 modules:
   remotion:
-    enabled: true
+    enabled: false
     listen: "127.0.0.1:3001"
     hw_accel: true
     job_retention_days: 7
   comfyui:
-    enabled: true
+    enabled: false

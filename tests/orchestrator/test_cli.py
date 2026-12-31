@@ -191,7 +191,31 @@ class TestQueueCli:
         assert logs.exit_code == 0 and "log ok" in logs.output
 
 
+def _clients_enabled_settings(tmp_path: Path) -> Path:
+    """Return a copy of the example settings with all clients enabled."""
+    text = (REPO_ROOT / "settings.example.yaml").read_text(encoding="utf-8")
+    for name in ("hermes", "opencode", "obsidian"):
+        text = text.replace(f"  {name}: false", f"  {name}: true")
+    path = tmp_path / "settings-clients.yaml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
 class TestSyncConfigsCli:
+    def test_example_selects_no_clients(self, cli_runner: CliRunner) -> None:
+        """Example settings are opt-in, so sync-configs reports no enabled clients."""
+        result = cli_runner.invoke(
+            app,
+            [
+                "sync-configs",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--dry-run",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "No enabled clients to sync" in result.output
+
     def test_dry_run(
         self,
         cli_runner: CliRunner,
@@ -208,7 +232,7 @@ class TestSyncConfigsCli:
             [
                 "sync-configs",
                 "--settings",
-                str(REPO_ROOT / "settings.example.yaml"),
+                str(_clients_enabled_settings(tmp_path)),
                 "--env-file",
                 str(env_file),
                 "--dry-run",
@@ -232,7 +256,7 @@ class TestSyncConfigsCli:
             [
                 "sync-configs",
                 "--settings",
-                str(REPO_ROOT / "settings.example.yaml"),
+                str(_clients_enabled_settings(tmp_path)),
                 "--env-file",
                 str(env_file),
                 "--hermes-dir",

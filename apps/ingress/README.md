@@ -1,6 +1,6 @@
 # Docker-to-Host Router Ingress (`ROUTER_DOCKER_URL`)
 
-The loopback Model Router (`127.0.0.1:4000`) and `home-inference-rig` (`127.0.0.1:8080`) never bind to `0.0.0.0`. Every Docker app stack reads the router location from a single `ROUTER_DOCKER_URL` environment variable in `.env` (`0600`) together with `ROUTER_API_KEY`.
+The loopback Model Router (`127.0.0.1:4000`) and `home-inference-rig` (`127.0.0.1:8080`) never bind to `0.0.0.0`. Only the four router-using Docker app profiles (`open-webui`, `firecrawl`, `khoj`, `paperclip`) require `ROUTER_DOCKER_URL` in `.env` (`0600`) together with `ROUTER_API_KEY`.
 
 Choose one supported ingress pattern:
 
