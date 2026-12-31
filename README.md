@@ -81,6 +81,7 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    ./scripts/install/apps.sh --settings settings.example.yaml --dry-run
    ./scripts/install/apps.sh
    ```
+   Loopback-only app ports: `open-webui` (`127.0.0.1:3000`), `searxng` (`127.0.0.1:8888`), `firecrawl` (`127.0.0.1:3002`).
 
 ## Verification Gate
 

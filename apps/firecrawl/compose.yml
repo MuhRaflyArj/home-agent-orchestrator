@@ -1,0 +1,79 @@
+services:
+  firecrawl-redis:
+    profiles: ["firecrawl"]
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - firecrawl-redis-data:/data
+    networks:
+      - hao-apps
+
+  firecrawl-rabbitmq:
+    profiles: ["firecrawl"]
+    image: rabbitmq:3-alpine
+    restart: unless-stopped
+    networks:
+      - hao-apps
+
+  firecrawl-nuq-postgres:
+    profiles: ["firecrawl"]
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "${FIRECRAWL_POSTGRES_USER:-postgres}"
+      POSTGRES_PASSWORD: "${FIRECRAWL_POSTGRES_PASSWORD:-replace-in-env}"
+      POSTGRES_DB: postgres
+    volumes:
+      - firecrawl-pg-data:/var/lib/postgresql/data
+    networks:
+      - hao-apps
+
+  firecrawl-playwright:
+    profiles: ["firecrawl"]
+    image: ghcr.io/firecrawl/playwright-service:latest
+    restart: unless-stopped
+    environment:
+      PORT: "3000"
+      BLOCK_MEDIA: "true"
+    networks:
+      - hao-apps
+
+  firecrawl-api:
+    profiles: ["firecrawl"]
+    image: ghcr.io/firecrawl/firecrawl:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3002:3002"
+    environment:
+      PORT: "3002"
+      USE_DB_AUTHENTICATION: "false"
+      REDIS_URL: "redis://firecrawl-redis:6379"
+      REDIS_RATE_LIMIT_URL: "redis://firecrawl-redis:6379"
+      PLAYWRIGHT_MICROSERVICE_URL: "http://firecrawl-playwright:3000/scrape"
+      NUQ_RABBITMQ_URL: "amqp://firecrawl-rabbitmq:5672"
+      POSTGRES_HOST: firecrawl-nuq-postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: "${FIRECRAWL_POSTGRES_USER:-postgres}"
+      POSTGRES_PASSWORD: "${FIRECRAWL_POSTGRES_PASSWORD:-replace-in-env}"
+      POSTGRES_DB: postgres
+      OPENAI_BASE_URL: "${ROUTER_DOCKER_URL:-http://127.0.0.1:4000}/v1"
+      OPENAI_API_KEY: "${ROUTER_API_KEY:-}"
+      MODEL_NAME: "${FIRECRAWL_MODEL_NAME:-chat-default}"
+      SEARXNG_ENDPOINT: "http://searxng:8080"
+    depends_on:
+      - firecrawl-redis
+      - firecrawl-rabbitmq
+      - firecrawl-nuq-postgres
+      - firecrawl-playwright
+    networks:
+      - hao-apps
+
+volumes:
+  firecrawl-redis-data:
+  firecrawl-pg-data:
+
+networks:
+  hao-apps:
+    name: hao-apps
+    driver: bridge

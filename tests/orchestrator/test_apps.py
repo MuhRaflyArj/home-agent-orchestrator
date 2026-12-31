@@ -333,8 +333,11 @@ class TestAppsCli:
 
     @pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not installed")
     def test_check_repo_compose(self, capsys: pytest.CaptureFixture[str]) -> None:
-        """Validates the repository root apps/docker-compose.yml and loopback bindings."""
+        """Validates core repo Docker Compose profiles and loopback bindings."""
         assert COMPOSE_FILE.is_file()
+        profiles = available_profiles()
+        for expected in ("open-webui", "searxng", "firecrawl"):
+            assert expected in profiles
         code = main(
             [
                 "check",
@@ -343,4 +346,9 @@ class TestAppsCli:
                 "--all",
             ]
         )
-        assert code == 0, capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert code == 0, out
+        assert "PASS: profile open-webui" in out
+        assert "PASS: profile searxng" in out
+        assert "PASS: profile firecrawl" in out
+        assert "PASS: combined profiles" in out
