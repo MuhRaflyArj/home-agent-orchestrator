@@ -1,0 +1,16 @@
+comfyui:
+  repo: "https://github.com/comfyanonymous/ComfyUI.git"
+  ref: "v0.50.0"
+
+nodes:
+  - name: "ComfyUI-GGUF"
+    repo: "https://github.com/city96/ComfyUI-GGUF.git"
+    ref: "6ea2651e7df66d7585f6ffee804b20e92fb38b8a"
+    requirements: true
+    enabled: true
+
+  - name: "ComfyUI-VideoHelperSuite"
+    repo: "https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git"
+    ref: "079c7abc852394afeec2f516696b13372e23fb35"
+    requirements: true
+    enabled: true

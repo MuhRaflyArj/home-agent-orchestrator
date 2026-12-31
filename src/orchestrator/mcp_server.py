@@ -15,6 +15,12 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 
+from orchestrator.comfyui import (
+    ComfyUIClient,
+    apply_workflow_overrides,
+    list_workflows,
+    load_workflow,
+)
 from orchestrator.config import parse_loopback_listen
 from orchestrator.queue import JobStatus, JobStore, load_task_spec
 
@@ -93,15 +99,38 @@ _TOOLS: list[dict[str, Any]] = [
             "required": ["job_id"],
         },
     },
+    {
+        "name": "list_comfyui_workflows",
+        "description": "List bundled versioned ComfyUI workflow JSON templates.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "run_comfyui_workflow",
+        "description": "Submit a bundled or inline ComfyUI workflow through the loopback router.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workflow_name": {"type": "string"},
+                "workflow": {"type": "object"},
+                "prompt": {"type": "string"},
+                "negative_prompt": {"type": "string"},
+                "seed": {"type": "integer"},
+                "steps": {"type": "integer"},
+                "width": {"type": "integer"},
+                "height": {"type": "integer"},
+                "wait": {"type": "boolean"},
+            },
+        },
+    },
 ]
 
 _VALID_STATUSES = frozenset(get_args(JobStatus))
 
 
-def _validate_remotion_url(url: str) -> str:
+def _validate_loopback_http_url(url: str) -> str:
     parsed = urlparse(url.strip())
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port is None:
-        raise ValueError(f"Remotion URL must be strictly http://127.0.0.1:<port>, got {url!r}")
+        raise ValueError(f"Service URL must be strictly http://127.0.0.1:<port>, got {url!r}")
     parse_loopback_listen(f"{parsed.hostname}:{parsed.port}")
     return f"http://{parsed.hostname}:{parsed.port}"
 
@@ -116,17 +145,19 @@ def _rpc_error(msg_id: Any, code: int, message: str) -> dict[str, Any]:
 
 
 class McpServer:
-    """Minimal MCP server backed by JobStore and optional loopback Remotion worker."""
+    """Minimal MCP server backed by JobStore, loopback Remotion worker, and ComfyUI."""
 
     def __init__(
         self,
         store: JobStore,
         *,
         remotion_url: str = "http://127.0.0.1:3001",
+        router_url: str = "http://127.0.0.1:4000",
         http_client: httpx.Client | None = None,
     ) -> None:
         self.store = store
         self.remotion_url = remotion_url
+        self.router_url = router_url
         self.http_client = http_client
 
     def _remotion_request(
@@ -136,7 +167,7 @@ class McpServer:
         *,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        base_url = _validate_remotion_url(self.remotion_url)
+        base_url = _validate_loopback_http_url(self.remotion_url)
         token = os.environ.get("ROUTER_API_KEY", "").strip()
         if not token:
             raise ValueError("Missing required secret environment variable: ROUTER_API_KEY")
@@ -255,6 +286,72 @@ class McpServer:
                 if not _JOB_ID_RE.fullmatch(job_id):
                     return _text_result(f"Invalid job_id: {job_id!r}", is_error=True)
                 return _text_result(self._remotion_request("GET", f"/renders/{job_id}"))
+
+            if name == "list_comfyui_workflows":
+                return _text_result(list_workflows())
+
+            if name == "run_comfyui_workflow":
+                wf_name = arguments.get("workflow_name")
+                wf_obj = arguments.get("workflow")
+                if wf_name is None and wf_obj is None:
+                    return _text_result(
+                        "Provide either 'workflow_name' or 'workflow'",
+                        is_error=True,
+                    )
+                if wf_obj is not None:
+                    if not isinstance(wf_obj, dict):
+                        return _text_result("'workflow' must be a JSON object", is_error=True)
+                    workflow = wf_obj
+                else:
+                    workflow = load_workflow(str(wf_name))
+
+                workflow = apply_workflow_overrides(
+                    workflow,
+                    prompt=str(arguments["prompt"])
+                    if arguments.get("prompt") is not None
+                    else None,
+                    negative_prompt=(
+                        str(arguments["negative_prompt"])
+                        if arguments.get("negative_prompt") is not None
+                        else None
+                    ),
+                    seed=int(arguments["seed"]) if arguments.get("seed") is not None else None,
+                    steps=int(arguments["steps"]) if arguments.get("steps") is not None else None,
+                    width=int(arguments["width"]) if arguments.get("width") is not None else None,
+                    height=int(arguments["height"])
+                    if arguments.get("height") is not None
+                    else None,
+                )
+                base_router = _validate_loopback_http_url(self.router_url)
+                token = os.environ.get("ROUTER_API_KEY", "").strip()
+                if not token:
+                    return _text_result(
+                        "Missing required secret environment variable: ROUTER_API_KEY",
+                        is_error=True,
+                    )
+                client = ComfyUIClient(
+                    f"{base_router}/upstream/comfyui",
+                    api_key=token,
+                    client=self.http_client,
+                )
+                prompt_id = client.submit_workflow(workflow)
+                if arguments.get("wait"):
+                    outputs = client.wait_for_outputs(prompt_id, poll_interval=0.1)
+                    return _text_result(
+                        {
+                            "prompt_id": prompt_id,
+                            "status": "completed",
+                            "outputs": [
+                                {
+                                    "filename": o.filename,
+                                    "subfolder": o.subfolder,
+                                    "type": o.output_type,
+                                }
+                                for o in outputs
+                            ],
+                        }
+                    )
+                return _text_result({"prompt_id": prompt_id, "status": "submitted"})
 
             return _text_result(f"Unknown tool: {name!r}", is_error=True)
         except (

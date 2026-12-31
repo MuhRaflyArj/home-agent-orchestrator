@@ -94,6 +94,14 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
     ./scripts/checks/remotion.sh --live --url http://127.0.0.1:3001
     ```
     MCP tools added on `hao mcp`: `render_video`, `get_render_status`.
+12. Install and validate the ComfyUI workflow suite (optional, see `modules/comfyui/README.md`):
+    ```bash
+    ./scripts/install/comfyui.sh --dry-run
+    ./scripts/install/comfyui.sh
+    ./scripts/checks/comfyui.sh
+    ./scripts/checks/comfyui.sh --live --router-url http://127.0.0.1:4000
+    ```
+    MCP tools added on `hao mcp`: `list_comfyui_workflows`, `run_comfyui_workflow`.
 
 ## Verification Gate
 
