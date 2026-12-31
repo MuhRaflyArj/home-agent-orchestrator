@@ -4,10 +4,10 @@ Generate `~/.hermes/config.yaml` and `~/.hermes/.env` (`0600`) from `settings.ya
 
 ## Sync Config
 
-Preview without writing files:
+Preview without writing files (requires `clients.hermes: true` in your `settings.yaml`; running against unmodified `settings.example.yaml` prints `No enabled clients to sync.`):
 
 ```bash
-./scripts/install/clients.sh --settings settings.example.yaml --client hermes --dry-run
+./scripts/install/clients.sh --settings settings.yaml --client hermes --dry-run
 ```
 
 Apply idempotently (reads `ROUTER_API_KEY` from `.env`):

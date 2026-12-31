@@ -70,12 +70,12 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    uv run hao mcp --transport stdio
    uv run hao mcp --transport http --host 127.0.0.1 --port 4001
    ```
-8. Optional client sync — only for clients enabled in `settings.yaml` (`clients:`; all `false` by default, so basic setup needs no client configuration):
+8. Optional client sync — only for clients enabled in `settings.yaml` (`clients:`; all `false` by default, so basic setup needs no client configuration). Running `--dry-run` against unmodified `settings.example.yaml` prints `No enabled clients to sync.` until you enable a client in `settings.yaml`:
    ```bash
    ./scripts/install/clients.sh --settings settings.example.yaml --dry-run
    uv run hao sync-configs
    ```
-9. Optional Docker apps — only for apps enabled in `settings.yaml` (`apps:`; all `false` by default, so basic setup needs no Docker). Configure Docker-to-host router ingress (`apps/ingress/README.md`) only for router-using apps (open-webui, firecrawl, khoj, paperclip), then check or start enabled Docker app profiles:
+9. Optional Docker apps — only for apps enabled in `settings.yaml` (`apps:`; all `false` by default, so basic setup needs no Docker). Configure Docker-to-host router ingress (`apps/ingress/README.md`) only for router-using apps (`open-webui`, `firecrawl`, `khoj`, `paperclip`). Running `--dry-run` against unmodified `settings.example.yaml` prints `No enabled app profiles available.` until you enable an app in `settings.yaml`:
    ```bash
    ./scripts/checks/apps.sh --settings settings.example.yaml --all
    ./scripts/install/apps.sh --settings settings.example.yaml --dry-run

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 
 from conftest import REPO_ROOT, make_test_settings
 from orchestrator.healthcheck import main, run_healthcheck
@@ -29,8 +30,10 @@ class TestHealthcheckStatic:
         assert jcode == 0, jout
         payload = json.loads(jout)
         assert payload["ok"] is True
-        names = {item["name"] for item in payload["checks"]}
-        assert names == {"config", "host", "router", "apps", "remotion", "comfyui"}
+        by_name = {item["name"]: item for item in payload["checks"]}
+        assert set(by_name.keys()) == {"config", "host", "router", "apps", "remotion", "comfyui"}
+        assert by_name["remotion"]["status"] == "SKIP"
+        assert by_name["comfyui"]["status"] == "SKIP"
 
 
 class TestHealthcheckLiveAndE2E:
@@ -60,13 +63,11 @@ class TestHealthcheckLiveAndE2E:
                 return httpx.Response(200, json={"system": {}})
             return httpx.Response(404)
 
+        data = yaml.safe_load((REPO_ROOT / "settings.example.yaml").read_text(encoding="utf-8"))
+        data["modules"]["remotion"]["enabled"] = True
+        data["modules"]["comfyui"]["enabled"] = True
         enabled = tmp_path / "settings-enabled.yaml"
-        enabled.write_text(
-            (REPO_ROOT / "settings.example.yaml")
-            .read_text(encoding="utf-8")
-            .replace("enabled: false", "enabled: true"),
-            encoding="utf-8",
-        )
+        enabled.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
         with httpx.Client(transport=httpx.MockTransport(ok_handler)) as http:
             checks = run_healthcheck(
                 enabled,

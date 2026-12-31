@@ -4,10 +4,10 @@ Generate `~/.config/opencode/opencode.json` from `settings.yaml` so OpenCode use
 
 ## Sync Config
 
-Preview without writing files:
+Preview without writing files (requires `clients.opencode: true` in your `settings.yaml`; running against unmodified `settings.example.yaml` prints `No enabled clients to sync.`):
 
 ```bash
-./scripts/install/clients.sh --settings settings.example.yaml --client opencode --dry-run
+./scripts/install/clients.sh --settings settings.yaml --client opencode --dry-run
 ```
 
 Apply idempotently:

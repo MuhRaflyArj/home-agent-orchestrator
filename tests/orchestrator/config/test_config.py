@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from conftest import REPO_ROOT
 from orchestrator.config import (
+    RemotionModuleConfig,
     SettingsConfig,
     load_settings,
     parse_loopback_listen,
@@ -70,6 +71,7 @@ class TestSettingsConfig:
         assert settings.modules.remotion.hw_accel is True
         assert settings.modules.remotion.job_retention_days == 7
         assert settings.modules.comfyui.enabled is False
+        assert RemotionModuleConfig().enabled is False
 
     @pytest.mark.parametrize(
         "bad_listen",
