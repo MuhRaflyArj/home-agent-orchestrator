@@ -1,6 +1,6 @@
 # Khoj (`--profile khoj`)
 
-Personal AI search, RAG, and chat backed by an isolated `pgvector` database (`khoj-internal`, `internal: true`), wired to the loopback Model Router (`ROUTER_DOCKER_URL/v1`) and SearXNG (`http://searxng:8080`).
+Personal AI search, RAG, and chat backed by an isolated `pgvector` database (`khoj-internal`, `internal: true`), wired to the loopback Model Router (`ROUTER_DOCKER_URL/v1`) and SearXNG (`http://searxng:8080` via `KHOJ_SEARXNG_URL`).
 
 - **URL:** `http://127.0.0.1:42110` (loopback-only)
 - **Health endpoint:** `http://127.0.0.1:42110/api/health`
@@ -12,4 +12,5 @@ Personal AI search, RAG, and chat backed by an isolated `pgvector` database (`kh
    ```bash
    ./scripts/install/apps.sh --profile khoj
    ```
-3. In the Khoj admin panel, select `chat-default`, `embeddings`, and `rerank` served via `OPENAI_API_BASE`.
+3. In the Khoj admin panel, select `chat-default`, `embeddings`, and `rerank` served via `OPENAI_BASE_URL` / `OPENAI_API_BASE`.
+4. `KHOJ_NO_HTTPS: "True"` disables HTTPS redirect and secure cookie flags for plain loopback HTTP; remove it (or set `"False"`) if ever fronting Khoj with Tailscale Serve HTTPS.

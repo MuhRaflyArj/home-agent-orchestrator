@@ -8,11 +8,14 @@ from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 
 from conftest import REPO_ROOT, make_test_settings
 from orchestrator.apps import (
     COMPOSE_FILE,
+    REQUIRED_PROFILE_SECRETS,
     _probe_health,
+    _run_compose_config,
     available_profiles,
     build_compose_command,
     check_compose_loopback_bindings,
@@ -362,10 +365,6 @@ class TestAppsCli:
     @pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not installed")
     def test_check_repo_compose(self, capsys: pytest.CaptureFixture[str]) -> None:
         """Validates all 9 repo Docker Compose profiles, loopback bindings, and unique ports."""
-        import yaml
-
-        from orchestrator.apps import _run_compose_config
-
         assert COMPOSE_FILE.is_file()
         expected = [
             "open-webui",
@@ -402,3 +401,46 @@ class TestAppsCli:
                     f"Port {published} collides between {seen_ports[published]} and {svc_name}"
                 )
                 seen_ports[published] = svc_name
+
+    def test_profile_secrets_in_env_example(self) -> None:
+        """Ensures every REQUIRED_PROFILE_SECRETS key is documented in root .env.example."""
+        env_keys = {
+            line.split("=", 1)[0].strip()
+            for line in (REPO_ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+            if "=" in line and not line.lstrip().startswith("#")
+        }
+        for profile, keys in REQUIRED_PROFILE_SECRETS.items():
+            for key in keys:
+                assert key in env_keys, f"{profile} requires {key}, missing from .env.example"
+
+    def test_paperclip_rejects_url_chars(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Rejects URL-reserved characters in PAPERCLIP_POSTGRES_PASSWORD."""
+        apps_dir = tmp_path / "apps"
+        svc_dir = apps_dir / "paperclip"
+        svc_dir.mkdir(parents=True)
+        (svc_dir / "compose.yml").write_text("services: {}\n", encoding="utf-8")
+        monkeypatch.setattr("orchestrator.apps.APPS_DIR", apps_dir)
+        monkeypatch.setattr("orchestrator.apps.COMPOSE_FILE", apps_dir / "docker-compose.yml")
+        monkeypatch.setenv("ROUTER_API_KEY", "test-key")
+        monkeypatch.setenv("ROUTER_DOCKER_URL", "https://rig.example.ts.net")
+        monkeypatch.setenv("PAPERCLIP_POSTGRES_PASSWORD", "bad@pass:word")
+        monkeypatch.setenv("PAPERCLIP_BETTER_AUTH_SECRET", "good-secret")
+
+        code = main(
+            [
+                "install",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(tmp_path / "missing.env"),
+                "--profile",
+                "paperclip",
+            ]
+        )
+        assert code == 1
+        assert "URL-reserved" in capsys.readouterr().out

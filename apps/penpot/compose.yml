@@ -11,7 +11,7 @@ services:
       POSTGRES_USER: "${PENPOT_POSTGRES_USER:-penpot}"
       POSTGRES_PASSWORD: "${PENPOT_POSTGRES_PASSWORD:-}"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${PENPOT_POSTGRES_USER:-penpot} -d ${PENPOT_POSTGRES_DB:-penpot}"]
+      test: ["CMD", "pg_isready", "-U", "${PENPOT_POSTGRES_USER:-penpot}", "-d", "${PENPOT_POSTGRES_DB:-penpot}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -42,14 +42,14 @@ services:
       - no-new-privileges:true
     environment:
       PENPOT_SECRET_KEY: "${PENPOT_SECRET_KEY:-}"
-      PENPOT_FLAGS: "${PENPOT_FLAGS:-disable-registration enable-login-with-password}"
+      PENPOT_FLAGS: "${PENPOT_FLAGS:-disable-registration enable-login-with-password disable-email-verification disable-secure-session-cookies}"
       PENPOT_PUBLIC_URI: "${PENPOT_PUBLIC_URI:-http://127.0.0.1:9001}"
       PENPOT_DATABASE_URI: "postgresql://penpot-postgres/${PENPOT_POSTGRES_DB:-penpot}"
       PENPOT_DATABASE_USERNAME: "${PENPOT_POSTGRES_USER:-penpot}"
       PENPOT_DATABASE_PASSWORD: "${PENPOT_POSTGRES_PASSWORD:-}"
       PENPOT_REDIS_URI: "redis://penpot-valkey/0"
-      PENPOT_ASSETS_STORAGE_BACKEND: assets-fs
-      PENPOT_STORAGE_ASSETS_FS_DIRECTORY: /opt/data/assets
+      PENPOT_OBJECTS_STORAGE_BACKEND: fs
+      PENPOT_OBJECTS_STORAGE_FS_DIRECTORY: /opt/data/assets
     volumes:
       - penpot-assets:/opt/data/assets
     depends_on:
@@ -84,7 +84,7 @@ services:
     ports:
       - "127.0.0.1:9001:8080"
     environment:
-      PENPOT_FLAGS: "${PENPOT_FLAGS:-disable-registration enable-login-with-password}"
+      PENPOT_FLAGS: "${PENPOT_FLAGS:-disable-registration enable-login-with-password disable-email-verification disable-secure-session-cookies}"
       PENPOT_BACKEND_URI: http://penpot-backend:6060
       PENPOT_EXPORTER_URI: http://penpot-exporter:6061
     depends_on:
@@ -109,12 +109,12 @@ services:
     environment:
       # Container-internal bind required for Docker port forwarding; host publish stays 127.0.0.1.
       PENPOT_MCP_SERVER_LISTEN_ADDRESS: "0.0.0.0"
-      PENPOT_MCP_SERVER_ADDRESS: localhost
+      PENPOT_MCP_SERVER_ADDRESS: "127.0.0.1"
       PENPOT_MCP_SERVER_PORT: "4401"
       PENPOT_MCP_WEBSOCKET_PORT: "4402"
       PENPOT_MCP_REMOTE_MODE: "true"
     networks:
-      - hao-apps
+      - penpot-mcp
 
 volumes:
   penpot-pg-data:
@@ -123,6 +123,8 @@ volumes:
 networks:
   penpot-internal:
     internal: true
+  penpot-mcp:
+    driver: bridge
   hao-apps:
     name: hao-apps
     driver: bridge

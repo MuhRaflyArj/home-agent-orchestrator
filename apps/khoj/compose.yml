@@ -10,7 +10,7 @@ services:
       POSTGRES_PASSWORD: "${KHOJ_POSTGRES_PASSWORD:-}"
       POSTGRES_DB: "${KHOJ_POSTGRES_DB:-postgres}"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${KHOJ_POSTGRES_USER:-postgres} -d ${KHOJ_POSTGRES_DB:-postgres}"]
+      test: ["CMD", "pg_isready", "-U", "${KHOJ_POSTGRES_USER:-postgres}", "-d", "${KHOJ_POSTGRES_DB:-postgres}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -38,8 +38,9 @@ services:
       KHOJ_DJANGO_SECRET_KEY: "${KHOJ_DJANGO_SECRET_KEY:-}"
       KHOJ_NO_HTTPS: "True"
       OPENAI_API_BASE: "${ROUTER_DOCKER_URL:-http://127.0.0.1:4000}/v1"
+      OPENAI_BASE_URL: "${ROUTER_DOCKER_URL:-http://127.0.0.1:4000}/v1"
       OPENAI_API_KEY: "${ROUTER_API_KEY:-}"
-      SEARXNG_HOST: "http://searxng:8080"
+      KHOJ_SEARXNG_URL: "http://searxng:8080"
     volumes:
       - khoj-config:/root/.khoj
     depends_on:

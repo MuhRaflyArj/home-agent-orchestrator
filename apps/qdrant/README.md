@@ -13,3 +13,5 @@ Shared vector database (disabled by default in `settings.example.yaml`) for `qwe
    ```bash
    ./scripts/install/apps.sh --profile qdrant
    ```
+
+> Warning: `./scripts/install/apps.sh` rejects an empty or placeholder `QDRANT_API_KEY`. Running `docker compose up` directly without `QDRANT_API_KEY` leaves Qdrant unauthenticated.

@@ -38,7 +38,7 @@ APP_HEALTH_URLS: dict[str, str] = {
     "open-webui": "http://127.0.0.1:3000/health",
     "searxng": "http://127.0.0.1:8888/healthz",
     "firecrawl": "http://127.0.0.1:3002/health/readiness",
-    "dify": "http://127.0.0.1:8081/",
+    "dify": "http://127.0.0.1:8081/health",
     "khoj": "http://127.0.0.1:42110/api/health",
     "paperclip": "http://127.0.0.1:3100/api/health",
     "penpot": "http://127.0.0.1:9001/",
@@ -50,7 +50,12 @@ REQUIRED_PROFILE_SECRETS: dict[str, tuple[str, ...]] = {
     "open-webui": ("OPEN_WEBUI_SECRET_KEY",),
     "searxng": ("SEARXNG_SECRET",),
     "firecrawl": ("FIRECRAWL_POSTGRES_PASSWORD",),
-    "dify": ("DIFY_SECRET_KEY", "DIFY_DB_PASSWORD"),
+    "dify": (
+        "DIFY_SECRET_KEY",
+        "DIFY_DB_PASSWORD",
+        "DIFY_PLUGIN_DAEMON_KEY",
+        "DIFY_PLUGIN_INNER_API_KEY",
+    ),
     "khoj": ("KHOJ_POSTGRES_PASSWORD", "KHOJ_ADMIN_PASSWORD", "KHOJ_DJANGO_SECRET_KEY"),
     "paperclip": ("PAPERCLIP_POSTGRES_PASSWORD", "PAPERCLIP_BETTER_AUTH_SECRET"),
     "penpot": ("PENPOT_SECRET_KEY", "PENPOT_POSTGRES_PASSWORD"),
@@ -275,6 +280,17 @@ def _cmd_install(args: argparse.Namespace) -> int:
                     raise RuntimeError(
                         f"Missing or placeholder secret for profile {profile!r}: {var_name}"
                     )
+            if profile == "paperclip":
+                for var_name in (
+                    "PAPERCLIP_POSTGRES_USER",
+                    "PAPERCLIP_POSTGRES_PASSWORD",
+                    "PAPERCLIP_POSTGRES_DB",
+                ):
+                    val = env_map.get(var_name, "").strip()
+                    if val and any(ch in val for ch in "@:/?#% \t\r\n"):
+                        raise RuntimeError(
+                            f"{var_name} must not contain URL-reserved characters or whitespace"
+                        )
         run_env = {**os.environ, "ROUTER_DOCKER_URL": cleaned_url}
 
     if not shutil.which("docker"):

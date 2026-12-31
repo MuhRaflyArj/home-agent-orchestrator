@@ -10,7 +10,7 @@ services:
       POSTGRES_PASSWORD: "${DIFY_DB_PASSWORD:-}"
       POSTGRES_DB: "${DIFY_DB_NAME:-dify}"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DIFY_DB_USER:-dify} -d ${DIFY_DB_NAME:-dify}"]
+      test: ["CMD", "pg_isready", "-U", "${DIFY_DB_USER:-dify}", "-d", "${DIFY_DB_NAME:-dify}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -36,6 +36,38 @@ services:
     networks:
       - dify-internal
 
+  dify-plugin-daemon:
+    profiles: ["dify"]
+    image: langgenius/dify-plugin-daemon:latest
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      DB_USERNAME: "${DIFY_DB_USER:-dify}"
+      DB_PASSWORD: "${DIFY_DB_PASSWORD:-}"
+      DB_HOST: dify-db
+      DB_PORT: "5432"
+      DB_DATABASE: "${DIFY_DB_NAME:-dify}"
+      REDIS_HOST: dify-redis
+      REDIS_PORT: "6379"
+      SERVER_PORT: "5002"
+      SERVER_KEY: "${DIFY_PLUGIN_DAEMON_KEY:-}"
+      DIFY_INNER_API_URL: http://dify-api:5001
+      DIFY_INNER_API_KEY: "${DIFY_PLUGIN_INNER_API_KEY:-}"
+      FORCE_VERIFYING_SIGNATURE: "true"
+      PLUGIN_STORAGE_TYPE: local
+      PLUGIN_STORAGE_LOCAL_ROOT: /app/storage
+    volumes:
+      - dify-plugin-storage:/app/storage
+    depends_on:
+      dify-db:
+        condition: service_healthy
+      dify-redis:
+        condition: service_healthy
+    networks:
+      - dify-internal
+      - hao-apps
+
   dify-api:
     profiles: ["dify"]
     image: langgenius/dify-api:latest
@@ -44,6 +76,9 @@ services:
       - no-new-privileges:true
     environment:
       MODE: api
+      MIGRATION_ENABLED: "true"
+      ALLOW_REGISTER: "false"
+      ALLOW_CREATE_WORKSPACE: "false"
       SECRET_KEY: "${DIFY_SECRET_KEY:-}"
       DB_USERNAME: "${DIFY_DB_USER:-dify}"
       DB_PASSWORD: "${DIFY_DB_PASSWORD:-}"
@@ -59,6 +94,11 @@ services:
       VECTOR_STORE: "${DIFY_VECTOR_STORE:-qdrant}"
       QDRANT_URL: "http://qdrant:6333"
       QDRANT_API_KEY: "${QDRANT_API_KEY:-}"
+      PLUGIN_DAEMON_URL: http://dify-plugin-daemon:5002
+      PLUGIN_DAEMON_KEY: "${DIFY_PLUGIN_DAEMON_KEY:-}"
+      PLUGIN_DIFY_INNER_API_URL: http://dify-api:5001
+      PLUGIN_DIFY_INNER_API_KEY: "${DIFY_PLUGIN_INNER_API_KEY:-}"
+      INNER_API_KEY_FOR_PLUGIN: "${DIFY_PLUGIN_INNER_API_KEY:-}"
       CONSOLE_WEB_URL: "http://127.0.0.1:8081"
       CONSOLE_API_URL: "http://127.0.0.1:8081"
       SERVICE_API_URL: "http://127.0.0.1:8081"
@@ -82,6 +122,8 @@ services:
       - no-new-privileges:true
     environment:
       MODE: worker
+      ALLOW_REGISTER: "false"
+      ALLOW_CREATE_WORKSPACE: "false"
       SECRET_KEY: "${DIFY_SECRET_KEY:-}"
       DB_USERNAME: "${DIFY_DB_USER:-dify}"
       DB_PASSWORD: "${DIFY_DB_PASSWORD:-}"
@@ -97,6 +139,11 @@ services:
       VECTOR_STORE: "${DIFY_VECTOR_STORE:-qdrant}"
       QDRANT_URL: "http://qdrant:6333"
       QDRANT_API_KEY: "${QDRANT_API_KEY:-}"
+      PLUGIN_DAEMON_URL: http://dify-plugin-daemon:5002
+      PLUGIN_DAEMON_KEY: "${DIFY_PLUGIN_DAEMON_KEY:-}"
+      PLUGIN_DIFY_INNER_API_URL: http://dify-api:5001
+      PLUGIN_DIFY_INNER_API_KEY: "${DIFY_PLUGIN_INNER_API_KEY:-}"
+      INNER_API_KEY_FOR_PLUGIN: "${DIFY_PLUGIN_INNER_API_KEY:-}"
     volumes:
       - dify-storage:/app/api/storage
     depends_on:
@@ -115,8 +162,8 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      CONSOLE_API_URL: "http://127.0.0.1:8081"
-      APP_API_URL: "http://127.0.0.1:8081"
+      CONSOLE_API_URL: ""
+      APP_API_URL: ""
     networks:
       - dify-internal
 
@@ -142,6 +189,7 @@ volumes:
   dify-pg-data:
   dify-redis-data:
   dify-storage:
+  dify-plugin-storage:
 
 networks:
   dify-internal:
