@@ -1,8 +1,9 @@
-"""Minimal Pydantic v2 schemas for task.yaml and queue.yaml plus job records."""
+"""Minimal Pydantic v2 schemas for task.yaml plus job records."""
 
 from __future__ import annotations
 
 import re
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -62,32 +63,27 @@ class TaskSpec(BaseModel):
     supervisor_profile: str = "supervisor"
     decision_profile: str | None = "decision-gate"
     depends_on: list[str] = Field(default_factory=list)
-    max_retries: int = Field(default=1, ge=0)
-    max_review_rounds: int = Field(default=2, ge=0)
     require_human_approval: bool = False
     checks: list[CheckSpec] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _warn_retired_fields(cls, data: object) -> object:
+        if isinstance(data, dict):
+            retired = [k for k in ("max_retries", "max_review_rounds") if k in data]
+            if retired:
+                warnings.warn(
+                    f"Retired task field(s) {', '.join(retired)} are no longer supported; "
+                    "remove them from task.yaml (field will be rejected).",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+        return data
 
     @field_validator("id")
     @classmethod
     def _validate_id(cls, value: str) -> str:
         return validate_safe_id(value, "task id")
-
-
-class QueueEntry(BaseModel):
-    """Single task reference inside queue.yaml."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    task: str = Field(min_length=1)
-    depends_on: list[str] = Field(default_factory=list)
-
-
-class QueueSpec(BaseModel):
-    """Schema for queue.yaml."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    tasks: list[QueueEntry] = Field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -124,8 +120,3 @@ def _read_yaml(path: Path) -> dict[str, Any]:
 def load_task_spec(path: Path) -> TaskSpec:
     """Parse and validate a task.yaml file."""
     return TaskSpec.model_validate(_read_yaml(path))
-
-
-def load_queue_spec(path: Path) -> QueueSpec:
-    """Parse and validate a queue.yaml file."""
-    return QueueSpec.model_validate(_read_yaml(path))

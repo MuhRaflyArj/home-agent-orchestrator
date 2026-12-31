@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from orchestrator.queue import JobStore, TaskSpec, load_queue_spec, load_task_spec
+from orchestrator.queue import JobStore, TaskSpec, load_task_spec
 
 
 class TestTaskSchemas:
@@ -47,24 +47,26 @@ class TestTaskSchemas:
 
     def test_bad_yaml(self, tmp_path: Path) -> None:
         """Raises ValueError on malformed YAML syntax."""
-        path = tmp_path / "queue.yaml"
-        path.write_text("tasks: [unclosed", encoding="utf-8")
+        path = tmp_path / "task.yaml"
+        path.write_text("id: [unclosed", encoding="utf-8")
         with pytest.raises(ValueError, match="Invalid YAML"):
-            load_queue_spec(path)
+            load_task_spec(path)
 
-    def test_load_queue(self, tmp_path: Path) -> None:
-        """Loads a valid queue.yaml with task dependencies."""
-        path = tmp_path / "queue.yaml"
-        path.write_text(
-            "tasks:\n"
-            "  - task: tasks/a/task.yaml\n"
-            "  - task: tasks/b/task.yaml\n"
-            "    depends_on: [a]\n",
-            encoding="utf-8",
-        )
-        queue = load_queue_spec(path)
-        assert len(queue.tasks) == 2
-        assert queue.tasks[1].depends_on == ["a"]
+    def test_retired_fields_warn_then_reject(self, tmp_path: Path) -> None:
+        """Warns about retired retry fields before rejecting them, keeping depends_on."""
+        with pytest.warns(DeprecationWarning, match="max_retries"), pytest.raises(ValidationError):
+            TaskSpec.model_validate(
+                {"id": "a", "title": "A", "max_retries": 3, "depends_on": ["pre"]}
+            )
+        path = tmp_path / "task.yaml"
+        path.write_text("id: a\ntitle: A\nmax_review_rounds: 2\n", encoding="utf-8")
+        with (
+            pytest.warns(DeprecationWarning, match="max_review_rounds"),
+            pytest.raises(ValidationError),
+        ):
+            load_task_spec(path)
+        task = TaskSpec(id="a", title="A", depends_on=["pre"])
+        assert task.depends_on == ["pre"]
 
 
 class TestJobStore:

@@ -5,11 +5,8 @@ from orchestrator.queue.models import (
     CheckSpec,
     JobRecord,
     JobStatus,
-    QueueEntry,
-    QueueSpec,
     TaskSpec,
     WorkerKind,
-    load_queue_spec,
     load_task_spec,
     validate_safe_id,
 )
@@ -21,11 +18,8 @@ __all__ = [
     "JobRecord",
     "JobStatus",
     "JobStore",
-    "QueueEntry",
-    "QueueSpec",
     "TaskSpec",
     "WorkerKind",
-    "load_queue_spec",
     "load_task_spec",
     "validate_safe_id",
 ]
