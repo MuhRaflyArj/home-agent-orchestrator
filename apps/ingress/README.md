@@ -23,13 +23,13 @@ See [`tailscale-serve.example`](tailscale-serve.example) for the complete comman
 
 ## 2. Loopback-Scoped Caddy Bridge Proxy (Offline / LAN)
 
-When Tailscale is unavailable, bind Caddy strictly to the Docker bridge gateway IP for the `hao-apps` network (never `0.0.0.0`):
+When Tailscale is unavailable, bind Caddy strictly to the Docker bridge gateway IP for the `hao-apps` network (never `0.0.0.0`). Compose creates `hao-apps` on first profile creation (`docker compose -f apps/docker-compose.yml --profile <app> create`), after which you can inspect its gateway IP:
 
 ```bash
 docker network inspect hao-apps -f '{{(index .IPAM.Config 0).Gateway}}'
 ```
 
-Export that IP as `DOCKER_BRIDGE_IP` (for example `172.18.0.1`), run Caddy with [`Caddyfile.bridge.example`](Caddyfile.bridge.example), and set:
+Verify `DOCKER_BRIDGE_IP` is non-empty and not `0.0.0.0` or `::` (for example `172.18.0.1`). [`Caddyfile.bridge.example`](Caddyfile.bridge.example) uses `bind {$DOCKER_BRIDGE_IP}` inside the site block so the socket stays strictly scoped to that interface and fails closed if unset. Run Caddy and set:
 
 ```env
 ROUTER_DOCKER_URL=http://<DOCKER_BRIDGE_IP>:4000

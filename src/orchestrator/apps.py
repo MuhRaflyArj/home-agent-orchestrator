@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -12,7 +14,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import yaml
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 from orchestrator.config import SettingsConfig, load_settings
 
@@ -21,6 +23,7 @@ APPS_DIR = REPO_ROOT / "apps"
 COMPOSE_FILE = APPS_DIR / "docker-compose.yml"
 _PLACEHOLDER_TOKEN = "<token_here>"
 _PLACEHOLDER_URL = "<url_here>"
+_SECRET_ASSIGN_RE = re.compile(r"(?i)\b([A-Za-z_][A-Za-z0-9_]*)=[^\s]+")
 
 APP_PROFILES: dict[str, str] = {
     "open_webui": "open-webui",
@@ -47,23 +50,40 @@ APP_HEALTH_URLS: dict[str, str] = {
 }
 
 
+def _is_unspecified_host(hostname: str) -> bool:
+    host = hostname.lower().strip("[]")
+    if host == "0":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_unspecified:
+        return True
+    return isinstance(ip, ipaddress.IPv6Address) and (
+        ip.ipv4_mapped is not None and ip.ipv4_mapped.is_unspecified
+    )
+
+
 def validate_router_docker_url(raw_url: str) -> str:
-    """Validate ROUTER_DOCKER_URL and strip any trailing slash."""
+    """Validate ROUTER_DOCKER_URL origin and strip any trailing slash."""
     cleaned = raw_url.strip()
     if not cleaned or cleaned == _PLACEHOLDER_URL:
         raise ValueError("ROUTER_DOCKER_URL is missing or still placeholder '<url_here>'")
-    if any(ch.isspace() for ch in cleaned):
-        raise ValueError("ROUTER_DOCKER_URL must not contain whitespace")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("ROUTER_DOCKER_URL must not contain whitespace or control characters")
+    if "?" in cleaned or "#" in cleaned:
+        raise ValueError("ROUTER_DOCKER_URL must not contain query parameters or fragments")
 
     parsed = urlsplit(cleaned)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError(f"ROUTER_DOCKER_URL must be an http(s) URL, got {raw_url!r}")
-    if parsed.query or parsed.fragment:
-        raise ValueError("ROUTER_DOCKER_URL must not contain query parameters or fragments")
-
-    host = parsed.hostname.lower().strip("[]")
-    if host in {"0.0.0.0", "::"}:
-        raise ValueError(f"ROUTER_DOCKER_URL must not use wildcard host {host!r}")
+        raise ValueError("ROUTER_DOCKER_URL must be a valid http(s) origin URL")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("ROUTER_DOCKER_URL must not contain embedded credentials")
+    if parsed.path not in {"", "/"}:
+        raise ValueError("ROUTER_DOCKER_URL must be an origin URL with no path (omit /v1)")
+    if _is_unspecified_host(parsed.hostname):
+        raise ValueError("ROUTER_DOCKER_URL must not use an unspecified wildcard host")
     return cleaned.rstrip("/")
 
 
@@ -137,15 +157,25 @@ def check_compose_loopback_bindings(compose_yaml: str) -> list[str]:
     if not isinstance(data, dict):
         return ["Expected Compose YAML mapping at root"]
 
+    violations: list[str] = []
+    networks = data.get("networks") or {}
+    if isinstance(networks, dict):
+        for net_name, net_cfg in networks.items():
+            if not isinstance(net_cfg, dict):
+                continue
+            resolved_name = str(net_cfg.get("name") or "").strip().lower()
+            driver = str(net_cfg.get("driver") or "").strip().lower()
+            if resolved_name == "host" or driver == "host":
+                violations.append(f"network {net_name}: host network is disallowed by default")
+
     services = data.get("services") or {}
     if not isinstance(services, dict):
         return ["Expected 'services' mapping in rendered Compose YAML"]
 
-    violations: list[str] = []
     for svc_name, svc in services.items():
         if not isinstance(svc, dict):
             continue
-        if svc.get("network_mode") == "host":
+        if str(svc.get("network_mode") or "").strip().lower() == "host":
             violations.append(f"{svc_name}: network_mode 'host' is disallowed by default")
         for port in svc.get("ports") or []:
             if isinstance(port, dict):
@@ -168,12 +198,30 @@ def _default_settings_path(explicit: Path | None, *, allow_example: bool) -> Pat
     return REPO_ROOT / "settings.example.yaml"
 
 
-def _run_compose_config(compose_file: Path, env_file: Path | None, profiles: list[str]) -> str:
+def _load_env_mapping(env_file: Path | None) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    if env_file is not None and env_file.is_file():
+        for key, value in dotenv_values(env_file).items():
+            if value is not None:
+                merged[key] = value
+    merged.update(os.environ)
+    return merged
+
+
+def _run_compose_config(
+    compose_file: Path,
+    env_file: Path | None,
+    profiles: list[str],
+    *,
+    env: dict[str, str] | None = None,
+) -> str:
     cmd = build_compose_command(compose_file, env_file, profiles, ["config"])
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    res = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
     if res.returncode != 0:
-        detail = res.stderr.strip() or res.stdout.strip()
-        raise RuntimeError(f"docker compose config failed: {detail}")
+        sanitized = _SECRET_ASSIGN_RE.sub(r"\1=<redacted>", res.stderr.strip())
+        if sanitized:
+            raise RuntimeError(f"docker compose config failed (exit {res.returncode}): {sanitized}")
+        raise RuntimeError(f"docker compose config failed (exit {res.returncode})")
     return res.stdout
 
 
@@ -225,18 +273,25 @@ def _cmd_install(args: argparse.Namespace) -> int:
             print("[apps] PASS: docker compose config & loopback binding check")
         return 0
 
+    run_env: dict[str, str] | None = None
     if not args.down:
-        if env_file is not None and env_file.is_file():
-            load_dotenv(env_file, override=False)
-        api_key = os.environ.get("ROUTER_API_KEY", "").strip()
+        env_map = _load_env_mapping(env_file)
+        api_key = env_map.get("ROUTER_API_KEY", "").strip()
         if not api_key or api_key == _PLACEHOLDER_TOKEN:
             raise RuntimeError("Missing required secret environment variable: ROUTER_API_KEY")
-        validate_router_docker_url(os.environ.get("ROUTER_DOCKER_URL", ""))
+        cleaned_url = validate_router_docker_url(env_map.get("ROUTER_DOCKER_URL", ""))
+        run_env = {**os.environ, "ROUTER_DOCKER_URL": cleaned_url}
 
     if not shutil.which("docker"):
         raise RuntimeError("Required command not found: docker")
 
-    res = subprocess.run(cmd, check=False)
+    if not args.down:
+        rendered = _run_compose_config(COMPOSE_FILE, env_file, profiles, env=run_env)
+        violations = check_compose_loopback_bindings(rendered)
+        if violations:
+            raise RuntimeError("Loopback policy violation: " + "; ".join(violations))
+
+    res = subprocess.run(cmd, env=run_env, check=False)
     if res.returncode != 0:
         raise RuntimeError(f"docker compose exited with status {res.returncode}")
     return 0

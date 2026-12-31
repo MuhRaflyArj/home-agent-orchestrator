@@ -6,11 +6,13 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import httpx
 import pytest
 
 from conftest import REPO_ROOT, make_test_settings
 from orchestrator.apps import (
     COMPOSE_FILE,
+    _probe_health,
     available_profiles,
     build_compose_command,
     check_compose_loopback_bindings,
@@ -43,16 +45,25 @@ class TestAppsHelpers:
             "<url_here>",
             "ftp://rig.example.ts.net",
             "http://0.0.0.0:4000",
+            "http://0:4000",
             "http://[::]:4000",
+            "http://[::0]:4000",
+            "http://[::ffff:0.0.0.0]:4000",
+            "https://rig.example.ts.net/v1",
+            "https://user:secret@rig.example.ts.net",
+            "https://rig.example.ts.net?",
+            "https://rig.example.ts.net#",
             "https://rig.example.ts.net?foo=bar",
             "https://rig.example.ts.net#frag",
+            "https://rig.example.ts.net\x00",
             "https://rig.example.ts.net\nX-Bad: 1",
         ],
     )
     def test_bad_router_url(self, bad_url: str) -> None:
-        """Rejects missing, placeholder, wildcard, non-http, query, or whitespace URLs."""
-        with pytest.raises(ValueError):
+        """Rejects invalid, wildcard, path, credential, query, or control-char URLs."""
+        with pytest.raises(ValueError) as exc_info:
             validate_router_docker_url(bad_url)
+        assert "secret" not in str(exc_info.value)
 
     def test_resolve_profiles(self, tmp_path: Path) -> None:
         """Resolves enabled, requested, and all profiles present on disk."""
@@ -106,6 +117,31 @@ class TestAppsHelpers:
             "-d",
         ]
 
+    def test_probe_health(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Probes loopback health URLs and fails on bad HTTP status or non-loopback URL."""
+
+        def ok_handler(request: httpx.Request) -> httpx.Response:
+            assert str(request.url) == "http://127.0.0.1:3000/health"
+            return httpx.Response(200)
+
+        with httpx.Client(transport=httpx.MockTransport(ok_handler)) as client:
+            lines = _probe_health(["open-webui"], client=client)
+        assert lines == ["PASS: open-webui http://127.0.0.1:3000/health -> 200"]
+
+        with (
+            httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(503))) as client,
+            pytest.raises(RuntimeError, match="HTTP 503"),
+        ):
+            _probe_health(["open-webui"], client=client)
+
+        monkeypatch.setitem(
+            __import__("orchestrator.apps", fromlist=["APP_HEALTH_URLS"]).APP_HEALTH_URLS,
+            "open-webui",
+            "https://example.com/health",
+        )
+        with pytest.raises(RuntimeError, match="non-loopback"):
+            _probe_health(["open-webui"])
+
 
 class TestLoopbackPortGuard:
     def test_valid_bindings(self) -> None:
@@ -124,8 +160,13 @@ services:
         assert check_compose_loopback_bindings(rendered) == []
 
     def test_rejects_wildcard_and_host_net(self) -> None:
-        """Flags wildcard host_ip, missing host_ip, string bare ports, and host network mode."""
+        """Flags wildcard ports, host network_mode variants, and top-level host networks."""
         rendered = """
+networks:
+  badnet:
+    name: host
+  badnet2:
+    driver: HOST
 services:
   bad1:
     ports:
@@ -140,10 +181,12 @@ services:
       - target: 8080
         published: "8080"
   bad4:
-    network_mode: host
+    network_mode: " HOST "
 """
         violations = check_compose_loopback_bindings(rendered)
-        assert len(violations) == 4
+        assert len(violations) == 6
+        assert any("badnet:" in v for v in violations)
+        assert any("badnet2:" in v for v in violations)
         assert any("bad1" in v for v in violations)
         assert any("bad2" in v for v in violations)
         assert any("bad3" in v for v in violations)
@@ -157,9 +200,20 @@ class TestAppsCli:
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """Allows install --dry-run without secrets and validates compose when available."""
+        """Runs dry-run preview without secrets and validates rendered compose."""
+        apps_dir = tmp_path / "apps"
+        svc_dir = apps_dir / "open-webui"
+        svc_dir.mkdir(parents=True)
+        (svc_dir / "compose.yml").write_text("services: {}\n", encoding="utf-8")
+        monkeypatch.setattr("orchestrator.apps.APPS_DIR", apps_dir)
+        monkeypatch.setattr("orchestrator.apps.COMPOSE_FILE", apps_dir / "docker-compose.yml")
+        monkeypatch.setattr(
+            "orchestrator.apps._run_compose_config",
+            lambda *_a, **_k: "services: {}\n",
+        )
         monkeypatch.delenv("ROUTER_API_KEY", raising=False)
         monkeypatch.delenv("ROUTER_DOCKER_URL", raising=False)
+
         code = main(
             [
                 "install",
@@ -172,7 +226,8 @@ class TestAppsCli:
         )
         assert code == 0
         out = capsys.readouterr().out
-        assert "No enabled app profiles" in out or "Dry run" in out
+        assert "Dry run profiles: open-webui" in out
+        assert "PASS: docker compose config & loopback binding check" in out
 
     def test_install_requires_env(
         self,
@@ -217,12 +272,12 @@ class TestAppsCli:
         assert code2 == 1
         assert "ROUTER_DOCKER_URL" in capsys.readouterr().out
 
-    def test_install_runs_compose(
+    def test_install_checks_and_cleans_url(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Invokes docker compose up -d when required env vars are set."""
+        """Validates loopback guard before up -d and passes stripped ROUTER_DOCKER_URL."""
         apps_dir = tmp_path / "apps"
         svc_dir = apps_dir / "open-webui"
         svc_dir.mkdir(parents=True)
@@ -231,13 +286,20 @@ class TestAppsCli:
         monkeypatch.setattr("orchestrator.apps.COMPOSE_FILE", apps_dir / "docker-compose.yml")
         monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/docker")
         monkeypatch.setenv("ROUTER_API_KEY", "test-key")
-        monkeypatch.setenv("ROUTER_DOCKER_URL", "https://rig.example.ts.net")
+        monkeypatch.setenv("ROUTER_DOCKER_URL", "https://rig.example.ts.net/")
 
-        calls: list[list[str]] = []
+        calls: list[tuple[list[str], dict[str, str] | None]] = []
 
-        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-            calls.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0)
+        def fake_run(
+            cmd: list[str],
+            *,
+            env: dict[str, str] | None = None,
+            **_kwargs: object,
+        ) -> subprocess.CompletedProcess[str]:
+            calls.append((cmd, env))
+            if cmd[-1] == "config":
+                return subprocess.CompletedProcess(cmd, 0, stdout="services: {}\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         code = main(
@@ -252,7 +314,56 @@ class TestAppsCli:
             ]
         )
         assert code == 0
-        assert calls and calls[0][-2:] == ["up", "-d"]
+        assert [c[0][-1] for c in calls] == ["config", "-d"]
+        assert calls[1][1] is not None
+        assert calls[1][1]["ROUTER_DOCKER_URL"] == "https://rig.example.ts.net"
+
+    def test_install_blocks_bad_port(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Aborts live install before docker compose up when a non-loopback port is found."""
+        apps_dir = tmp_path / "apps"
+        svc_dir = apps_dir / "open-webui"
+        svc_dir.mkdir(parents=True)
+        (svc_dir / "compose.yml").write_text("services: {}\n", encoding="utf-8")
+        monkeypatch.setattr("orchestrator.apps.APPS_DIR", apps_dir)
+        monkeypatch.setattr("orchestrator.apps.COMPOSE_FILE", apps_dir / "docker-compose.yml")
+        monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/docker")
+        monkeypatch.setenv("ROUTER_API_KEY", "test-key")
+        monkeypatch.setenv("ROUTER_DOCKER_URL", "https://rig.example.ts.net")
+
+        up_called = False
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            nonlocal up_called
+            if cmd[-1] == "config":
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout='services:\n  web:\n    ports:\n      - "3000:8080"\n',
+                    stderr="",
+                )
+            up_called = True
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        code = main(
+            [
+                "install",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(tmp_path / "missing.env"),
+                "--profile",
+                "open-webui",
+            ]
+        )
+        assert code == 1
+        assert not up_called
+        assert "Loopback policy violation" in capsys.readouterr().out
 
     @pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not installed")
     def test_check_repo_compose(self, capsys: pytest.CaptureFixture[str]) -> None:
