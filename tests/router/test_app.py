@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from pathlib import Path
 
 import httpx
@@ -280,6 +282,90 @@ class TestRouterRoutes:
         assert resp.status_code == 400
         assert resp.json()["detail"] == "Invalid JSON request body"
         assert not upstream_called
+
+
+class TestRouterStreamingTelemetry:
+    @staticmethod
+    def _duration_sum(metrics_text: str) -> float:
+        match = re.search(
+            r"hao_router_request_duration_seconds_sum\{[^}]*\} ([0-9.]+)",
+            metrics_text,
+        )
+        assert match is not None, metrics_text
+        return float(match.group(1))
+
+    async def test_delayed_stream_records_duration_and_usage(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Records duration through a delayed stream and usage from its final chunk."""
+        set_router_env(monkeypatch)
+        first = b'data: {"id":"1","choices":[{"delta":{"content":"hi"}}]}\n\n'
+        final = (
+            b'data: {"id":"1","choices":[],"usage":'
+            b'{"prompt_tokens":11,"completion_tokens":7}}\n\ndata: [DONE]\n\n'
+        )
+
+        class DelayedStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield first
+                await asyncio.sleep(0.2)
+                yield final
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                stream=DelayedStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(handler) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                headers=headers,
+                json={"model": "chat-default", "stream": True, "messages": []},
+            )
+            assert resp.status_code == 200
+            assert resp.content == first + final
+            metrics = await client.get("/metrics", headers=headers)
+        assert metrics.status_code == 200
+        assert self._duration_sum(metrics.text) >= 0.2
+        assert 'kind="prompt"} 11' in metrics.text
+        assert 'kind="completion"} 7' in metrics.text
+        assert 'status_code="200"} 1' in metrics.text
+
+    async def test_interrupted_stream_records_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Records an upstream interruption after the first chunk with upstream_error."""
+        set_router_env(monkeypatch)
+        first = b'data: {"id":"1","choices":[{"delta":{"content":"hi"}}]}\n\n'
+
+        class FailingStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield first
+                raise httpx.ReadError("stream broke")
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                stream=FailingStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(handler) as client:
+            with pytest.raises(httpx.ReadError):
+                async with client.stream(
+                    "POST",
+                    "/v1/chat/completions",
+                    headers=headers,
+                    json={"model": "chat-default", "stream": True, "messages": []},
+                ) as resp:
+                    async for chunk in resp.aiter_bytes():
+                        assert chunk == first
+            metrics = await client.get("/metrics", headers=headers)
+        assert 'status_code="200"} 1' in metrics.text
+        assert "hao_router_upstream_errors_total" in metrics.text
+        assert metrics.text.count('route="/v1/chat/completions"') >= 1
 
 
 class TestSdStudioRoutes:

@@ -33,6 +33,16 @@ _SD_UI_HEADERS = {
 }
 
 
+def _sse_line_usage(line: bytes) -> dict[str, int]:
+    stripped = line.strip()
+    if not stripped.startswith(b"data:"):
+        return {}
+    payload = stripped[5:].strip()
+    if not payload or payload == b"[DONE]":
+        return {}
+    return extract_token_usage(payload)
+
+
 def _to_response(proxy_resp: ProxyResponse) -> Response:
     return Response(
         content=proxy_resp.content,
@@ -224,9 +234,13 @@ def create_app(
         upstream_error: bool = False,
         error: str | None = None,
         request_payload: dict[str, Any] | None = None,
+        usage: dict[str, int] | None = None,
     ) -> None:
         duration = time.monotonic() - started
-        usage = extract_token_usage(content) if content and status_code < 400 else None
+        if usage is None:
+            usage = extract_token_usage(content) if content and status_code < 400 else None
+        elif status_code >= 400:
+            usage = None
         metrics.record(
             endpoint=endpoint,
             profile=profile,
@@ -268,17 +282,44 @@ def create_app(
         try:
             if allow_stream and payload.get("stream"):
                 stream = await upstream.stream_json(path, payload, model=model)
-                await observe(
-                    endpoint=profile.endpoint,
-                    profile=profile_name,
-                    route=path,
-                    model=model,
-                    status_code=stream.status_code,
-                    started=started,
-                    request_payload=payload,
-                )
+
+                async def _observed_chunks() -> AsyncIterator[bytes]:
+                    buffer = bytearray()
+                    collected: dict[str, int] = {}
+                    error: str | None = None
+                    upstream_error = False
+                    try:
+                        async for chunk in stream.chunks:
+                            buffer.extend(chunk)
+                            while b"\n" in buffer:
+                                line, _, rest = bytes(buffer).partition(b"\n")
+                                buffer = bytearray(rest)
+                                collected.update(_sse_line_usage(line))
+                            yield chunk
+                    except Exception as exc:  # noqa: BLE001 - record then re-raise
+                        error = str(exc)
+                        upstream_error = True
+                        raise
+                    finally:
+                        # Flush a trailing line without newline, then record once.
+                        if buffer:
+                            collected.update(_sse_line_usage(bytes(buffer)))
+                            buffer.clear()
+                        await observe(
+                            endpoint=profile.endpoint,
+                            profile=profile_name,
+                            route=path,
+                            model=model,
+                            status_code=stream.status_code,
+                            started=started,
+                            request_payload=payload,
+                            usage=collected or None,
+                            upstream_error=upstream_error,
+                            error=error,
+                        )
+
                 return StreamingResponse(
-                    stream.chunks,
+                    _observed_chunks(),
                     status_code=stream.status_code,
                     media_type=stream.media_type,
                 )
