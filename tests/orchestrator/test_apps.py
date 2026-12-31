@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -364,7 +365,7 @@ class TestAppsCli:
 
     @pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not installed")
     def test_check_repo_compose(self, capsys: pytest.CaptureFixture[str]) -> None:
-        """Validates all 9 repo Docker Compose profiles, loopback bindings, and unique ports."""
+        """Validates all 10 repo Docker Compose profiles, loopback bindings, and unique ports."""
         assert COMPOSE_FILE.is_file()
         expected = [
             "open-webui",
@@ -376,6 +377,7 @@ class TestAppsCli:
             "penpot",
             "qdrant",
             "ntfy",
+            "observability",
         ]
         assert available_profiles() == expected
         code = main(
@@ -401,6 +403,25 @@ class TestAppsCli:
                     f"Port {published} collides between {seen_ports[published]} and {svc_name}"
                 )
                 seen_ports[published] = svc_name
+
+    def test_observability_configs_parse(self) -> None:
+        """Ensures observability YAML configs and starter Grafana dashboard parse cleanly."""
+        obs_dir = REPO_ROOT / "apps" / "observability"
+        yaml_paths = [
+            obs_dir / "prometheus.yml",
+            obs_dir / "alerts.yml",
+            obs_dir / "alertmanager.yml",
+            obs_dir / "grafana" / "provisioning" / "datasources" / "prometheus.yml",
+            obs_dir / "grafana" / "provisioning" / "dashboards" / "dashboards.yml",
+        ]
+        for path in yaml_paths:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            assert isinstance(data, dict), f"Expected YAML mapping in {path}"
+
+        dashboard = json.loads(
+            (obs_dir / "grafana" / "dashboards" / "hao-overview.json").read_text(encoding="utf-8")
+        )
+        assert isinstance(dashboard.get("panels"), list) and len(dashboard["panels"]) > 0
 
     def test_profile_secrets_in_env_example(self) -> None:
         """Ensures every REQUIRED_PROFILE_SECRETS key is documented in root .env.example."""

@@ -10,6 +10,7 @@ include:
   - penpot/compose.yml
   - qdrant/compose.yml
   - ntfy/compose.yml
+  - observability/compose.yml
 
 networks:
   hao-apps:
