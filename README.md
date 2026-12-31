@@ -81,6 +81,10 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    ./scripts/install/apps.sh --settings settings.example.yaml --dry-run
    ./scripts/install/apps.sh
    ```
+   Loopback-only app ports: `open-webui` (`127.0.0.1:3000`), `searxng` (`127.0.0.1:8888`), `firecrawl` (`127.0.0.1:3002`), `dify` (`127.0.0.1:8081`), `khoj` (`127.0.0.1:42110`), `paperclip` (`127.0.0.1:3100`), `penpot` (`127.0.0.1:9001`, MCP `127.0.0.1:4401` / plugin `4400` / ws `4402`), `qdrant` (`127.0.0.1:6333`, gRPC `6334`), `ntfy` (`127.0.0.1:8090`).
+10. Built-in `sd-server` Image Studio UI (served by the loopback Model Router):
+    - Open `http://127.0.0.1:4000/sd` (offline single-page UI, deferred LoRA selection).
+    - JSON-only Bearer-authenticated endpoints (no URL query params): `POST /v1/images/models`, `POST /v1/images/loras`, `POST /v1/images/txt2img`, `POST /v1/images/img2img` (scoped strictly to `kind: "image"` profiles in `settings.yaml`).
 
 ## Verification Gate
 

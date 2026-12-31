@@ -1,5 +1,16 @@
 name: home-agent-orchestrator
 
+include:
+  - open-webui/compose.yml
+  - searxng/compose.yml
+  - firecrawl/compose.yml
+  - dify/compose.yml
+  - khoj/compose.yml
+  - paperclip/compose.yml
+  - penpot/compose.yml
+  - qdrant/compose.yml
+  - ntfy/compose.yml
+
 networks:
   hao-apps:
     name: hao-apps

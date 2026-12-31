@@ -1,0 +1,62 @@
+services:
+  khoj-db:
+    profiles: ["khoj"]
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: "${KHOJ_POSTGRES_USER:-postgres}"
+      POSTGRES_PASSWORD: "${KHOJ_POSTGRES_PASSWORD:-}"
+      POSTGRES_DB: "${KHOJ_POSTGRES_DB:-postgres}"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${KHOJ_POSTGRES_USER:-postgres}", "-d", "${KHOJ_POSTGRES_DB:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - khoj-pg-data:/var/lib/postgresql/data
+    networks:
+      - khoj-internal
+
+  khoj:
+    profiles: ["khoj"]
+    image: ghcr.io/khoj-ai/khoj:latest
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:42110:42110"
+    environment:
+      POSTGRES_HOST: khoj-db
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: "${KHOJ_POSTGRES_USER:-postgres}"
+      POSTGRES_PASSWORD: "${KHOJ_POSTGRES_PASSWORD:-}"
+      POSTGRES_DB: "${KHOJ_POSTGRES_DB:-postgres}"
+      KHOJ_ADMIN_EMAIL: "${KHOJ_ADMIN_EMAIL:-admin@example.invalid}"
+      KHOJ_ADMIN_PASSWORD: "${KHOJ_ADMIN_PASSWORD:-}"
+      KHOJ_DJANGO_SECRET_KEY: "${KHOJ_DJANGO_SECRET_KEY:-}"
+      KHOJ_NO_HTTPS: "True"
+      OPENAI_API_BASE: "${ROUTER_DOCKER_URL:-http://127.0.0.1:4000}/v1"
+      OPENAI_BASE_URL: "${ROUTER_DOCKER_URL:-http://127.0.0.1:4000}/v1"
+      OPENAI_API_KEY: "${ROUTER_API_KEY:-}"
+      KHOJ_SEARXNG_URL: "http://searxng:8080"
+    volumes:
+      - khoj-config:/root/.khoj
+    depends_on:
+      khoj-db:
+        condition: service_healthy
+    networks:
+      - khoj-internal
+      - hao-apps
+
+volumes:
+  khoj-pg-data:
+  khoj-config:
+
+networks:
+  khoj-internal:
+    internal: true
+  hao-apps:
+    name: hao-apps
+    driver: bridge

@@ -1,0 +1,29 @@
+services:
+  ntfy:
+    profiles: ["ntfy"]
+    image: binwiederhier/ntfy:latest
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    command: ["serve"]
+    ports:
+      - "127.0.0.1:8090:80"
+    environment:
+      NTFY_BASE_URL: "${NTFY_BASE_URL:-http://127.0.0.1:8090}"
+      NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
+      NTFY_AUTH_FILE: /var/lib/ntfy/user.db
+      NTFY_AUTH_DEFAULT_ACCESS: deny-all
+    volumes:
+      - ntfy-cache:/var/cache/ntfy
+      - ntfy-data:/var/lib/ntfy
+    networks:
+      - hao-apps
+
+volumes:
+  ntfy-cache:
+  ntfy-data:
+
+networks:
+  hao-apps:
+    name: hao-apps
+    driver: bridge

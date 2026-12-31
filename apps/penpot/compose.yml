@@ -1,0 +1,130 @@
+services:
+  penpot-postgres:
+    profiles: ["penpot"]
+    image: postgres:15-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+      POSTGRES_DB: "${PENPOT_POSTGRES_DB:-penpot}"
+      POSTGRES_USER: "${PENPOT_POSTGRES_USER:-penpot}"
+      POSTGRES_PASSWORD: "${PENPOT_POSTGRES_PASSWORD:-}"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${PENPOT_POSTGRES_USER:-penpot}", "-d", "${PENPOT_POSTGRES_DB:-penpot}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - penpot-pg-data:/var/lib/postgresql/data
+    networks:
+      - penpot-internal
+
+  penpot-valkey:
+    profiles: ["penpot"]
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - penpot-internal
+
+  penpot-backend:
+    profiles: ["penpot"]
+    image: penpotapp/backend:latest
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PENPOT_SECRET_KEY: "${PENPOT_SECRET_KEY:-}"
+      PENPOT_FLAGS: "${PENPOT_FLAGS:-disable-registration enable-login-with-password disable-email-verification disable-secure-session-cookies}"
+      PENPOT_PUBLIC_URI: "${PENPOT_PUBLIC_URI:-http://127.0.0.1:9001}"
+      PENPOT_DATABASE_URI: "postgresql://penpot-postgres/${PENPOT_POSTGRES_DB:-penpot}"
+      PENPOT_DATABASE_USERNAME: "${PENPOT_POSTGRES_USER:-penpot}"
+      PENPOT_DATABASE_PASSWORD: "${PENPOT_POSTGRES_PASSWORD:-}"
+      PENPOT_REDIS_URI: "redis://penpot-valkey/0"
+      PENPOT_OBJECTS_STORAGE_BACKEND: fs
+      PENPOT_OBJECTS_STORAGE_FS_DIRECTORY: /opt/data/assets
+    volumes:
+      - penpot-assets:/opt/data/assets
+    depends_on:
+      penpot-postgres:
+        condition: service_healthy
+      penpot-valkey:
+        condition: service_healthy
+    networks:
+      - penpot-internal
+
+  penpot-exporter:
+    profiles: ["penpot"]
+    image: penpotapp/exporter:latest
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PENPOT_PUBLIC_URI: http://penpot-frontend:8080
+      PENPOT_REDIS_URI: "redis://penpot-valkey/0"
+    depends_on:
+      penpot-valkey:
+        condition: service_healthy
+    networks:
+      - penpot-internal
+
+  penpot-frontend:
+    profiles: ["penpot"]
+    image: penpotapp/frontend:latest
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:9001:8080"
+    environment:
+      PENPOT_FLAGS: "${PENPOT_FLAGS:-disable-registration enable-login-with-password disable-email-verification disable-secure-session-cookies}"
+      PENPOT_BACKEND_URI: http://penpot-backend:6060
+      PENPOT_EXPORTER_URI: http://penpot-exporter:6061
+    depends_on:
+      penpot-backend:
+        condition: service_started
+      penpot-exporter:
+        condition: service_started
+    networks:
+      - penpot-internal
+      - hao-apps
+
+  penpot-mcp:
+    profiles: ["penpot"]
+    image: "${PENPOT_MCP_IMAGE:-sebathi/penpot-mcp-docker:latest}"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:4401:4401"
+      - "127.0.0.1:4400:4400"
+      - "127.0.0.1:4402:4402"
+    environment:
+      # Container-internal bind required for Docker port forwarding; host publish stays 127.0.0.1.
+      PENPOT_MCP_SERVER_LISTEN_ADDRESS: "0.0.0.0"
+      PENPOT_MCP_SERVER_ADDRESS: "127.0.0.1"
+      PENPOT_MCP_SERVER_PORT: "4401"
+      PENPOT_MCP_WEBSOCKET_PORT: "4402"
+      PENPOT_MCP_REMOTE_MODE: "true"
+    networks:
+      - penpot-mcp
+
+volumes:
+  penpot-pg-data:
+  penpot-assets:
+
+networks:
+  penpot-internal:
+    internal: true
+  penpot-mcp:
+    driver: bridge
+  hao-apps:
+    name: hao-apps
+    driver: bridge
