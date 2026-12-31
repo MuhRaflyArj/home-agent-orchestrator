@@ -37,13 +37,19 @@ APP_PROFILES: dict[str, str] = {
 APP_HEALTH_URLS: dict[str, str] = {
     "open-webui": "http://127.0.0.1:3000/health",
     "searxng": "http://127.0.0.1:8888/healthz",
-    "firecrawl": "http://127.0.0.1:3002/v0/health/readiness",
+    "firecrawl": "http://127.0.0.1:3002/health/readiness",
     "dify": "http://127.0.0.1:8081/",
     "khoj": "http://127.0.0.1:42110/api/health",
     "paperclip": "http://127.0.0.1:3100/api/health",
     "penpot": "http://127.0.0.1:9001/",
     "qdrant": "http://127.0.0.1:6333/healthz",
     "ntfy": "http://127.0.0.1:8090/v1/health",
+}
+
+REQUIRED_PROFILE_SECRETS: dict[str, tuple[str, ...]] = {
+    "open-webui": ("OPEN_WEBUI_SECRET_KEY",),
+    "searxng": ("SEARXNG_SECRET",),
+    "firecrawl": ("FIRECRAWL_POSTGRES_PASSWORD",),
 }
 
 
@@ -257,6 +263,13 @@ def _cmd_install(args: argparse.Namespace) -> int:
         if not api_key or api_key == _PLACEHOLDER_TOKEN:
             raise RuntimeError("Missing required secret environment variable: ROUTER_API_KEY")
         cleaned_url = validate_router_docker_url(env_map.get("ROUTER_DOCKER_URL", ""))
+        for profile in profiles:
+            for var_name in REQUIRED_PROFILE_SECRETS.get(profile, ()):
+                val = env_map.get(var_name, "").strip()
+                if not val or (val.startswith("<") and val.endswith(">")):
+                    raise RuntimeError(
+                        f"Missing or placeholder secret for profile {profile!r}: {var_name}"
+                    )
         run_env = {**os.environ, "ROUTER_DOCKER_URL": cleaned_url}
 
     if not shutil.which("docker"):

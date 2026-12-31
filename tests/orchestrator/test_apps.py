@@ -258,6 +258,7 @@ class TestAppsCli:
         monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/docker")
         monkeypatch.setenv("ROUTER_API_KEY", "test-key")
         monkeypatch.setenv("ROUTER_DOCKER_URL", "https://rig.example.ts.net/")
+        monkeypatch.setenv("OPEN_WEBUI_SECRET_KEY", "owui-test-secret")
 
         calls: list[tuple[list[str], dict[str, str] | None]] = []
 
@@ -289,6 +290,32 @@ class TestAppsCli:
         assert calls[1][1] is not None
         assert calls[1][1]["ROUTER_DOCKER_URL"] == "https://rig.example.ts.net"
 
+    def test_install_requires_profile_secret(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Rejects live install when a profile secret is missing or placeholder."""
+        _make_fake_apps(tmp_path, monkeypatch, "searxng")
+        monkeypatch.setenv("ROUTER_API_KEY", "test-key")
+        monkeypatch.setenv("ROUTER_DOCKER_URL", "https://rig.example.ts.net")
+        monkeypatch.setenv("SEARXNG_SECRET", "<secret_here>")
+
+        code = main(
+            [
+                "install",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(tmp_path / "missing.env"),
+                "--profile",
+                "searxng",
+            ]
+        )
+        assert code == 1
+        assert "SEARXNG_SECRET" in capsys.readouterr().out
+
     def test_install_blocks_bad_port(
         self,
         tmp_path: Path,
@@ -300,6 +327,7 @@ class TestAppsCli:
         monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/docker")
         monkeypatch.setenv("ROUTER_API_KEY", "test-key")
         monkeypatch.setenv("ROUTER_DOCKER_URL", "https://rig.example.ts.net")
+        monkeypatch.setenv("OPEN_WEBUI_SECRET_KEY", "owui-test-secret")
 
         up_called = False
 
@@ -333,8 +361,11 @@ class TestAppsCli:
 
     @pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not installed")
     def test_check_repo_compose(self, capsys: pytest.CaptureFixture[str]) -> None:
-        """Validates the repository root apps/docker-compose.yml and loopback bindings."""
+        """Validates core repo Docker Compose profiles and loopback bindings."""
         assert COMPOSE_FILE.is_file()
+        profiles = available_profiles()
+        for expected in ("open-webui", "searxng", "firecrawl"):
+            assert expected in profiles
         code = main(
             [
                 "check",
@@ -343,4 +374,9 @@ class TestAppsCli:
                 "--all",
             ]
         )
-        assert code == 0, capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert code == 0, out
+        assert "PASS: profile open-webui" in out
+        assert "PASS: profile searxng" in out
+        assert "PASS: profile firecrawl" in out
+        assert "PASS: combined profiles" in out
