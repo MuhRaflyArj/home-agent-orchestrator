@@ -32,6 +32,7 @@ APP_PROFILES: dict[str, str] = {
     "penpot": "penpot",
     "qdrant": "qdrant",
     "ntfy": "ntfy",
+    "observability": "observability",
 }
 
 APP_HEALTH_URLS: dict[str, str] = {
@@ -44,6 +45,7 @@ APP_HEALTH_URLS: dict[str, str] = {
     "penpot": "http://127.0.0.1:9001/",
     "qdrant": "http://127.0.0.1:6333/healthz",
     "ntfy": "http://127.0.0.1:8090/v1/health",
+    "observability": "http://127.0.0.1:3030/api/health",
 }
 
 REQUIRED_PROFILE_SECRETS: dict[str, tuple[str, ...]] = {
@@ -60,6 +62,12 @@ REQUIRED_PROFILE_SECRETS: dict[str, tuple[str, ...]] = {
     "paperclip": ("PAPERCLIP_POSTGRES_PASSWORD", "PAPERCLIP_BETTER_AUTH_SECRET"),
     "penpot": ("PENPOT_SECRET_KEY", "PENPOT_POSTGRES_PASSWORD"),
     "qdrant": ("QDRANT_API_KEY",),
+    "observability": (
+        "LANGFUSE_DB_PASSWORD",
+        "LANGFUSE_NEXTAUTH_SECRET",
+        "LANGFUSE_SALT",
+        "GRAFANA_ADMIN_PASSWORD",
+    ),
 }
 
 

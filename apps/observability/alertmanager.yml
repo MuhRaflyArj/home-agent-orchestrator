@@ -1,0 +1,17 @@
+route:
+  receiver: ntfy
+  group_by:
+    - alertname
+    - layer
+    - severity
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: ntfy
+    webhook_configs:
+      # Targets the optional --profile ntfy container on hao-apps.
+      # Replace with your authenticated topic URL (or mount credentials) when ntfy auth is enabled.
+      - url: "http://ntfy:80/hao-alerts"
+        send_resolved: true
