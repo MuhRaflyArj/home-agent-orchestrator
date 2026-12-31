@@ -38,7 +38,7 @@ services:
 
   dify-plugin-daemon:
     profiles: ["dify"]
-    image: langgenius/dify-plugin-daemon:latest
+    image: langgenius/dify-plugin-daemon:main-local
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
