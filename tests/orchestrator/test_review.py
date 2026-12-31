@@ -174,6 +174,7 @@ class TestJobRunner:
         task = TaskSpec(
             id="demo",
             title="Demo",
+            allow_shell=True,
             checks=[CheckSpec(name="echo", kind="shell", command="echo ok")],
         )
         job = store.enqueue(task, job_id="j1")
@@ -195,6 +196,62 @@ class TestJobRunner:
         assert result.status == "completed"
         assert (store.job_dir("j1") / "status.json").is_file()
         assert (store.job_dir("j1") / "report.md").is_file()
+
+    @pytest.mark.parametrize("allow_shell", [False, True])
+    async def test_forwards_allow_shell(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        allow_shell: bool,
+    ) -> None:
+        """Forwards task.allow_shell to both build_worker and run_checks."""
+        seen: dict[str, bool] = {}
+
+        def fake_build_worker(
+            kind: str, router_url: str, api_key: str, *, allow_shell: bool = False
+        ) -> FakeWorker:
+            del kind, router_url, api_key
+            seen["worker"] = allow_shell
+            return FakeWorker()
+
+        async def fake_run_checks(
+            specs: list[CheckSpec],
+            cwd: Path,
+            outputs_dir: Path,
+            *,
+            allow_shell: bool = False,
+        ) -> list[object]:
+            del specs, cwd, outputs_dir
+            seen["checks"] = allow_shell
+            return []
+
+        monkeypatch.setattr("orchestrator.runner.build_worker", fake_build_worker)
+        monkeypatch.setattr("orchestrator.runner.run_checks", fake_run_checks)
+
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        task = TaskSpec(
+            id="demo",
+            title="Demo",
+            allow_shell=allow_shell,
+            checks=[CheckSpec(name="echo", kind="shell", command="echo ok")],
+        )
+        job = store.enqueue(task, job_id="j-flag")
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"decision": "yes"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            result = await execute_job(
+                store,
+                task,
+                job.job_id,
+                prompt="do it",
+                settings=_settings(),
+                router_key="key",
+                http_client=client,
+            )
+        assert result.status == "completed"
+        assert seen == {"worker": allow_shell, "checks": allow_shell}
 
     async def test_human_gate(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Stops in waiting_review when require_human_approval is enabled."""

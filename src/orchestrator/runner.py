@@ -48,7 +48,9 @@ async def execute_job(
     check_outcomes: list[CheckOutcome] = []
     worker_output = ""
     try:
-        adapter = worker or build_worker(task.worker, router_url, router_key)
+        adapter = worker or build_worker(
+            task.worker, router_url, router_key, allow_shell=task.allow_shell
+        )
         result = await adapter.run(task, prompt, run_cwd)
         worker_output = result.output
         (logs_dir / "worker.log").write_text(worker_output, encoding="utf-8")
@@ -59,7 +61,9 @@ async def execute_job(
             return job
 
         if task.checks:
-            check_outcomes = await run_checks(task.checks, run_cwd, outputs_dir)
+            check_outcomes = await run_checks(
+                task.checks, run_cwd, outputs_dir, allow_shell=task.allow_shell
+            )
             if not all(item.passed for item in check_outcomes):
                 summary = _format_checks(check_outcomes)
                 job = store.update_status(job_id, "failed", error="Checks failed")

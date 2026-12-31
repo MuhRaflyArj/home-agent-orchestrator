@@ -121,6 +121,7 @@ uv run pytest
 
 - All local services bind strictly to `127.0.0.1`; remote and Docker-to-host access uses an explicit ingress layer (Tailscale Serve, loopback-scoped reverse proxy, or SSH tunnel).
 - Non-secret config (`settings.yaml`) is separated from secrets (`.env`, `0600`, gitignored).
+- Worker and check `cwd` values confine relative paths only and provide no filesystem isolation; subprocesses run as the current user with an allowlisted environment, and shell checks, `run_shell`, and CLI workers (`opencode`, `hermes`) require explicit `allow_shell: true`.
 
 ## License
 

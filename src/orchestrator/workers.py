@@ -1,4 +1,9 @@
-"""Workspace-confined API tool-loop and external CLI worker adapters."""
+"""Workspace-confined API tool-loop and external CLI worker adapters.
+
+Note: a working directory confines relative paths only. Shell processes run
+as the current user with full filesystem access, so cwd is not isolation;
+shell access is therefore explicit (allow_shell) and env is allowlisted.
+"""
 
 from __future__ import annotations
 
@@ -15,6 +20,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from orchestrator.checks import sanitized_env
 from orchestrator.config import parse_loopback_listen
 from orchestrator.queue.models import TaskSpec, WorkerKind
 
@@ -22,16 +28,6 @@ CliBinary = Literal["opencode", "hermes"]
 
 _SHELL_TIMEOUT_SECONDS = 120
 _MAX_OUTPUT_CHARS = 16_000
-_SECRET_ENV_VARS = (
-    "ROUTER_API_KEY",
-    "PRIMARY_API_KEY",
-    "OPENROUTER_API_KEY",
-    "NTFY_TOKEN",
-)
-
-
-def _sanitized_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in _SECRET_ENV_VARS}
 
 
 async def _wait_for_group(
@@ -80,7 +76,10 @@ _TOOL_SPECS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "run_shell",
-            "description": "Run a shell command inside the workspace.",
+            "description": (
+                "Run a shell command as the current user. The working directory "
+                "is not isolation: the command can access the full filesystem."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -142,8 +141,8 @@ def _format_streams(stdout: bytes, stderr: bytes) -> str:
     return text
 
 
-async def _run_tool(name: str, raw_args: str, cwd: Path) -> str:
-    """Execute one workspace-confined tool call and return its text result."""
+async def _run_tool(name: str, raw_args: str, cwd: Path, *, allow_shell: bool = False) -> str:
+    """Execute one tool call; run_shell requires explicit allow_shell for trusted tasks."""
     try:
         args = json.loads(raw_args) if raw_args else {}
     except json.JSONDecodeError as exc:
@@ -175,6 +174,8 @@ async def _run_tool(name: str, raw_args: str, cwd: Path) -> str:
             return f"wrote {len(content)} chars to {rel_path}"
 
         if name == "run_shell":
+            if not allow_shell:
+                return "error: run_shell disabled; enable allow_shell for trusted tasks"
             command = args.get("command")
             sub_cwd = args.get("cwd", ".")
             if not isinstance(command, str) or not command:
@@ -185,7 +186,7 @@ async def _run_tool(name: str, raw_args: str, cwd: Path) -> str:
             proc = await asyncio.create_subprocess_shell(
                 command,
                 cwd=target_cwd,
-                env=_sanitized_env(),
+                env=sanitized_env(),
                 start_new_session=True,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -212,6 +213,7 @@ class ApiWorkerAdapter:
         api_key: str,
         *,
         max_turns: int = 6,
+        allow_shell: bool = False,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         if max_turns < 1:
@@ -219,6 +221,7 @@ class ApiWorkerAdapter:
         self.router_url = _validate_router_url(router_url)
         self.api_key = api_key
         self.max_turns = max_turns
+        self.allow_shell = allow_shell
         self._http_client = http_client
 
     async def _execute_loop(
@@ -242,10 +245,15 @@ class ApiWorkerAdapter:
         ]
 
         for turn in range(1, self.max_turns + 1):
+            tools = (
+                _TOOL_SPECS
+                if self.allow_shell
+                else [spec for spec in _TOOL_SPECS if spec["function"]["name"] != "run_shell"]
+            )
             payload = {
                 "model": task.profile,
                 "messages": messages,
-                "tools": _TOOL_SPECS,
+                "tools": tools,
             }
             try:
                 resp = await client.post(url, json=payload, headers=headers)
@@ -328,7 +336,7 @@ class ApiWorkerAdapter:
                 fn_name = str(fn.get("name") or "")
                 raw_args = fn.get("arguments")
                 arg_text = raw_args if isinstance(raw_args, str) else json.dumps(raw_args or {})
-                tool_output = await _run_tool(fn_name, arg_text, cwd)
+                tool_output = await _run_tool(fn_name, arg_text, cwd, allow_shell=self.allow_shell)
                 messages.append(
                     {
                         "role": "tool",
@@ -372,7 +380,7 @@ class CliWorkerAdapter:
                 "--",
                 prompt,
                 cwd=cwd,
-                env=_sanitized_env(),
+                env=sanitized_env(),
                 start_new_session=True,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -392,12 +400,17 @@ class CliWorkerAdapter:
         return WorkerResult(ok=proc.returncode == 0, output=output)
 
 
-def build_worker(kind: WorkerKind, router_url: str, api_key: str) -> WorkerAdapter:
+def build_worker(
+    kind: WorkerKind, router_url: str, api_key: str, *, allow_shell: bool = False
+) -> WorkerAdapter:
     """Construct the worker adapter matching the requested kind."""
     if kind == "api":
-        return ApiWorkerAdapter(router_url, api_key)
-    if kind == "opencode":
-        return CliWorkerAdapter("opencode")
-    if kind == "hermes":
-        return CliWorkerAdapter("hermes")
+        return ApiWorkerAdapter(router_url, api_key, allow_shell=allow_shell)
+    if kind in ("opencode", "hermes"):
+        if not allow_shell:
+            raise ValueError(
+                f"CLI worker {kind!r} can run arbitrary shell commands; "
+                "explicit allow_shell=True is required"
+            )
+        return CliWorkerAdapter(kind)
     raise ValueError(f"Unsupported worker kind: {kind!r}")
