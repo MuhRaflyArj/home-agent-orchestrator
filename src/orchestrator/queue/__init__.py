@@ -11,6 +11,7 @@ from orchestrator.queue.models import (
     WorkerKind,
     load_queue_spec,
     load_task_spec,
+    read_task_prompt,
     validate_safe_id,
 )
 from orchestrator.queue.store import JobStore
@@ -27,5 +28,6 @@ __all__ = [
     "WorkerKind",
     "load_queue_spec",
     "load_task_spec",
+    "read_task_prompt",
     "validate_safe_id",
 ]

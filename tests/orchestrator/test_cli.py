@@ -191,6 +191,225 @@ class TestQueueCli:
         assert logs.exit_code == 0 and "log ok" in logs.output
 
 
+class TestRunByJobIdCli:
+    def test_enqueue_restart_run_by_id(
+        self, cli_runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Enqueue, reopen the store, and run by ID producing one completed record."""
+        monkeypatch.setenv("ROUTER_API_KEY", "test-key")
+        from orchestrator.queue import JobStore
+
+        db = tmp_path / "hao.db"
+        jobs_dir = tmp_path / "jobs"
+        task_dir = tmp_path / "task"
+        task_dir.mkdir()
+        (task_dir / "task.yaml").write_text("id: demo\ntitle: Demo\n", encoding="utf-8")
+        (task_dir / "prompt.md").write_text("saved prompt\n", encoding="utf-8")
+
+        enq = cli_runner.invoke(
+            app,
+            [
+                "enqueue",
+                str(task_dir / "task.yaml"),
+                "--job-id",
+                "j1",
+                "--db",
+                str(db),
+                "--jobs-dir",
+                str(jobs_dir),
+            ],
+        )
+        assert enq.exit_code == 0, enq.output
+
+        # Simulate a restart: a fresh JobStore must already hold the prompt.
+        assert JobStore(db, jobs_dir).runnable_input("j1")[1] == "saved prompt\n"
+
+        seen: list[tuple[str, str]] = []
+
+        async def fake_execute(store, task, job_id, **kwargs):
+            seen.append((job_id, kwargs["prompt"]))
+            return store.update_status(job_id, "completed")
+
+        monkeypatch.setattr(cli, "execute_job", fake_execute)
+
+        result = cli_runner.invoke(
+            app,
+            [
+                "run",
+                "j1",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--db",
+                str(db),
+                "--jobs-dir",
+                str(jobs_dir),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert seen == [("j1", "saved prompt\n")]
+        jobs = JobStore(db, jobs_dir).list_jobs()
+        assert len(jobs) == 1 and jobs[0].status == "completed"
+
+    def test_unknown_job_id(
+        self, cli_runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Exits with code 1 for a job ID that was never enqueued."""
+        monkeypatch.setenv("ROUTER_API_KEY", "test-key")
+        result = cli_runner.invoke(
+            app,
+            [
+                "run",
+                "missing",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--db",
+                str(tmp_path / "hao.db"),
+                "--jobs-dir",
+                str(tmp_path / "jobs"),
+            ],
+        )
+        assert result.exit_code == 1
+        assert "missing" in result.output
+
+    def test_completed_job_noop(
+        self, cli_runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Short-circuits completed jobs without re-running the worker or duplicating records."""
+        monkeypatch.setenv("ROUTER_API_KEY", "test-key")
+        from orchestrator.queue import JobStore, TaskSpec
+
+        db = tmp_path / "hao.db"
+        jobs_dir = tmp_path / "jobs"
+        store = JobStore(db, jobs_dir)
+        store.enqueue(TaskSpec(id="demo", title="Demo"), job_id="done1", prompt="p")
+        store.update_status("done1", "completed", increment_attempts=True)
+
+        called = False
+
+        async def fake_execute(*args, **kwargs):
+            nonlocal called
+            called = True
+            raise AssertionError("worker should not be called")
+
+        monkeypatch.setattr(cli, "execute_job", fake_execute)
+
+        result = cli_runner.invoke(
+            app,
+            [
+                "run",
+                "done1",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--db",
+                str(db),
+                "--jobs-dir",
+                str(jobs_dir),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "completed" in result.output
+        assert not called
+        jobs = store.list_jobs()
+        assert len(jobs) == 1 and jobs[0].attempts == 1
+
+    @pytest.mark.parametrize("status", ["running", "waiting_review"])
+    def test_active_job_guarded(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        status: str,
+    ) -> None:
+        """Refuses to re-run running or waiting_review jobs without bumping attempts."""
+        monkeypatch.setenv("ROUTER_API_KEY", "test-key")
+        from orchestrator.queue import JobStore, TaskSpec
+
+        db = tmp_path / "hao.db"
+        jobs_dir = tmp_path / "jobs"
+        store = JobStore(db, jobs_dir)
+        store.enqueue(TaskSpec(id="demo", title="Demo"), job_id="active1", prompt="p")
+        store.update_status("active1", status, increment_attempts=True)  # type: ignore[arg-type]
+
+        called = False
+
+        async def fake_execute(*args, **kwargs):
+            nonlocal called
+            called = True
+            raise AssertionError("worker should not be called")
+
+        monkeypatch.setattr(cli, "execute_job", fake_execute)
+
+        result = cli_runner.invoke(
+            app,
+            [
+                "run",
+                "active1",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--db",
+                str(db),
+                "--jobs-dir",
+                str(jobs_dir),
+            ],
+        )
+        assert result.exit_code == 1
+        assert status in result.output
+        assert not called
+        assert store.get("active1").attempts == 1
+
+    def test_missing_task_path_no_db(
+        self, cli_runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Fails with file-not-found for a missing task YAML path without creating the DB."""
+        monkeypatch.setenv("ROUTER_API_KEY", "test-key")
+        db = tmp_path / "hao.db"
+        jobs_dir = tmp_path / "jobs"
+        result = cli_runner.invoke(
+            app,
+            [
+                "run",
+                "tasks/typo/task.yaml",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--db",
+                str(db),
+                "--jobs-dir",
+                str(jobs_dir),
+            ],
+        )
+        assert result.exit_code == 1
+        assert "YAML file not found" in result.output
+        assert not db.exists()
+        assert not jobs_dir.exists()
+
+    def test_enqueue_invalid_prompt_no_db(self, cli_runner: CliRunner, tmp_path: Path) -> None:
+        """Validates prompt_file traversal before creating the SQLite DB or jobs directory."""
+        task_dir = tmp_path / "task"
+        task_dir.mkdir()
+        task_file = task_dir / "task.yaml"
+        task_file.write_text(
+            "id: demo\ntitle: Demo\nprompt_file: ../escape.md\n",
+            encoding="utf-8",
+        )
+        db = tmp_path / "hao.db"
+        jobs_dir = tmp_path / "jobs"
+        result = cli_runner.invoke(
+            app,
+            [
+                "enqueue",
+                str(task_file),
+                "--db",
+                str(db),
+                "--jobs-dir",
+                str(jobs_dir),
+            ],
+        )
+        assert result.exit_code == 1
+        assert "escapes task directory" in result.output
+        assert not db.exists()
+        assert not jobs_dir.exists()
+
+
 class TestSyncConfigsCli:
     def test_dry_run(
         self,

@@ -58,8 +58,8 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
    ```
 6. Manage the persistent SQLite WAL task queue:
    ```bash
-   uv run hao enqueue tasks/demo/task.yaml
-   uv run hao run tasks/demo/task.yaml
+   uv run hao enqueue tasks/demo/task.yaml --job-id demo
+   uv run hao run demo
    uv run hao status
    uv run hao report <job-id>
    uv run hao logs <job-id>

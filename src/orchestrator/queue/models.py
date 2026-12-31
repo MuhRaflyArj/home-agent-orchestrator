@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -107,6 +107,7 @@ class JobRecord:
     error: str | None
     created_at: str
     updated_at: str
+    input_json: dict[str, Any] = field(default_factory=dict)
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -129,3 +130,12 @@ def load_task_spec(path: Path) -> TaskSpec:
 def load_queue_spec(path: Path) -> QueueSpec:
     """Parse and validate a queue.yaml file."""
     return QueueSpec.model_validate(_read_yaml(path))
+
+
+def read_task_prompt(task_file: Path, task: TaskSpec) -> str:
+    """Read prompt_file relative to task_file's directory, falling back to task.title."""
+    task_root = task_file.parent.resolve()
+    prompt_path = (task_root / task.prompt_file).resolve()
+    if not prompt_path.is_relative_to(task_root):
+        raise ValueError(f"prompt_file escapes task directory: {task.prompt_file!r}")
+    return prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else task.title
