@@ -46,6 +46,8 @@ profiles:
   image:
     endpoint: primary
     model: "flux"
+    kind: "image"
+    # lora_dir: "~/models/image/loras"
 
   comfyui:
     endpoint: primary

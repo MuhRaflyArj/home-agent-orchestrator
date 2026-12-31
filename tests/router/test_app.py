@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 
 from conftest import make_router_client, set_router_env
+from orchestrator.config import SettingsConfig
 
 
 class TestRouterAuth:
@@ -278,3 +280,255 @@ class TestRouterRoutes:
         assert resp.status_code == 400
         assert resp.json()["detail"] == "Invalid JSON request body"
         assert not upstream_called
+
+
+class TestSdStudioRoutes:
+    @staticmethod
+    def _make_sd_settings(lora_dir: str) -> SettingsConfig:
+        return SettingsConfig.model_validate(
+            {
+                "endpoints": {
+                    "primary": {
+                        "base_url": "http://127.0.0.1:8080/v1",
+                        "api_key_env": "PRIMARY_API_KEY",
+                    }
+                },
+                "profiles": {
+                    "chat-default": {"endpoint": "primary", "model": "muse-glimmer-30b"},
+                    "flux-img": {
+                        "endpoint": "primary",
+                        "model": "flux",
+                        "kind": "image",
+                        "lora_dir": lora_dir,
+                    },
+                },
+            }
+        )
+
+    async def test_ui_offline(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        """Serves offline Image Studio HTML with strict CSP and no external CDN URLs."""
+        set_router_env(monkeypatch)
+        settings = self._make_sd_settings(str(tmp_path))
+        async with make_router_client(lambda _r: httpx.Response(200), settings=settings) as client:
+            resp = await client.get("/sd")
+        assert resp.status_code == 200
+        assert "text/html" in resp.headers["content-type"]
+        assert resp.headers["cache-control"] == "no-store"
+        assert "default-src 'self'" in resp.headers["content-security-policy"]
+        assert "https://" not in resp.text and "http://" not in resp.text
+
+    async def test_auth_and_query_rejected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """Rejects unauthenticated calls with 401 and any URL query params with 400."""
+        set_router_env(monkeypatch)
+        settings = self._make_sd_settings(str(tmp_path))
+        headers = {"Authorization": "Bearer router-secret"}
+        paths = (
+            "/v1/images/models",
+            "/v1/images/loras",
+            "/v1/images/txt2img",
+            "/v1/images/img2img",
+        )
+        async with make_router_client(lambda _r: httpx.Response(200), settings=settings) as client:
+            for path in paths:
+                assert (await client.post(path, json={})).status_code == 401
+                assert (
+                    await client.post(f"{path}?foo=1", headers=headers, json={})
+                ).status_code == 400
+                assert (await client.post(f"{path}?x", headers=headers, json={})).status_code == 400
+
+    async def test_models_only_image(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """Returns only kind=image profiles and never exposes filesystem lora_dir."""
+        set_router_env(monkeypatch)
+        settings = self._make_sd_settings(str(tmp_path))
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(lambda _r: httpx.Response(200), settings=settings) as client:
+            resp = await client.post("/v1/images/models", headers=headers)
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert len(data) == 1
+        assert data[0] == {
+            "id": "flux-img",
+            "endpoint": "primary",
+            "model": "flux",
+            "has_lora_dir": True,
+        }
+        assert str(tmp_path) not in resp.text
+
+    async def test_loras_local_only(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """Scans local lora_dir without waking upstream and ignores symlinks escaping root."""
+        set_router_env(monkeypatch)
+        lora_root = tmp_path / "loras"
+        (lora_root / "sub").mkdir(parents=True)
+        (lora_root / "alpha.safetensors").write_bytes(b"a")
+        (lora_root / "sub" / "beta.gguf").write_bytes(b"b")
+        (lora_root / "ignore.txt").write_text("nope", encoding="utf-8")
+        outside = tmp_path / "outside.safetensors"
+        outside.write_bytes(b"secret")
+        (lora_root / "escape.safetensors").symlink_to(outside)
+
+        upstream_called = False
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            nonlocal upstream_called
+            upstream_called = True
+            return httpx.Response(200)
+
+        settings = self._make_sd_settings(str(lora_root))
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(handler, settings=settings) as client:
+            resp = await client.post(
+                "/v1/images/loras",
+                headers=headers,
+                json={"model": "flux-img"},
+            )
+            bad = await client.post(
+                "/v1/images/loras",
+                headers=headers,
+                json={"model": "chat-default"},
+            )
+        assert not upstream_called
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "model": "flux-img",
+            "loras": [
+                {"name": "alpha.safetensors", "path": "alpha.safetensors"},
+                {"name": "sub/beta.gguf", "path": "sub/beta.gguf"},
+            ],
+        }
+        assert bad.status_code == 404
+
+    async def test_txt2img_and_guards(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """Forwards pure JSON txt2img with LoRAs and rejects traversal or non-image profiles."""
+        set_router_env(monkeypatch)
+        captured: dict[str, object] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["url"] = str(request.url)
+            captured["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"images": ["PNGDATA"]})
+
+        settings = self._make_sd_settings(str(tmp_path))
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(handler, settings=settings) as client:
+            ok = await client.post(
+                "/v1/images/txt2img",
+                headers=headers,
+                json={
+                    "model": "flux-img",
+                    "prompt": "a cat",
+                    "steps": 12,
+                    "lora": [
+                        {
+                            "path": "sub/beta.gguf",
+                            "multiplier": 0.8,
+                            "is_high_noise": True,
+                        }
+                    ],
+                },
+            )
+            bad_lora = await client.post(
+                "/v1/images/txt2img",
+                headers=headers,
+                json={
+                    "model": "flux-img",
+                    "prompt": "a cat",
+                    "lora": [{"path": "../evil.safetensors", "multiplier": 1.0}],
+                },
+            )
+            bad_prof = await client.post(
+                "/v1/images/txt2img",
+                headers=headers,
+                json={"model": "chat-default", "prompt": "a cat"},
+            )
+        assert ok.status_code == 200 and ok.json() == {"images": ["PNGDATA"]}
+        assert captured["url"] == "http://127.0.0.1:8080/upstream/flux/sdapi/v1/txt2img"
+        assert captured["body"] == {
+            "prompt": "a cat",
+            "steps": 12,
+            "lora": [{"path": "sub/beta.gguf", "multiplier": 0.8, "is_high_noise": True}],
+        }
+        assert bad_lora.status_code == 400
+        assert bad_prof.status_code == 404
+
+    async def test_img2img_and_upstream_err(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """Forwards img2img fields, validates init_images/strength, and returns 502 on failure."""
+        set_router_env(monkeypatch)
+        captured: dict[str, object] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["url"] = str(request.url)
+            captured["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"images": ["OUT"]})
+
+        settings = self._make_sd_settings(str(tmp_path))
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(handler, settings=settings) as client:
+            ok = await client.post(
+                "/v1/images/img2img",
+                headers=headers,
+                json={
+                    "model": "flux-img",
+                    "prompt": "relight",
+                    "init_images": ["data:image/png;base64,AAA"],
+                    "mask": "data:image/png;base64,BBB",
+                    "denoising_strength": 0.6,
+                    "lora": [{"path": "alpha.safetensors", "multiplier": 0.5}],
+                },
+            )
+            missing_init = await client.post(
+                "/v1/images/img2img",
+                headers=headers,
+                json={"model": "flux-img", "prompt": "relight"},
+            )
+            bad_strength = await client.post(
+                "/v1/images/img2img",
+                headers=headers,
+                json={
+                    "model": "flux-img",
+                    "prompt": "relight",
+                    "init_images": ["data:image/png;base64,AAA"],
+                    "denoising_strength": 1.5,
+                },
+            )
+        assert ok.status_code == 200
+        assert captured["url"] == "http://127.0.0.1:8080/upstream/flux/sdapi/v1/img2img"
+        assert captured["body"] == {
+            "prompt": "relight",
+            "init_images": ["data:image/png;base64,AAA"],
+            "mask": "data:image/png;base64,BBB",
+            "denoising_strength": 0.6,
+            "lora": [{"path": "alpha.safetensors", "multiplier": 0.5, "is_high_noise": False}],
+        }
+        assert missing_init.status_code == 400
+        assert bad_strength.status_code == 400
+
+        def fail_handler(_request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("down")
+
+        async with make_router_client(fail_handler, settings=settings) as client:
+            err = await client.post(
+                "/v1/images/txt2img",
+                headers=headers,
+                json={"model": "flux-img", "prompt": "cat"},
+            )
+        assert err.status_code == 502
