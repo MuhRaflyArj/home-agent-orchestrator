@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Image Studio</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1115;
+      --panel: #171a21;
+      --border: #2a2f3a;
+      --text: #e6e9ef;
+      --muted: #98a2b3;
+      --accent: #5b8cff;
+      --accent-hover: #4778f5;
+      --danger: #f97066;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.4;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+    }
+    header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .auth-row { display: flex; gap: 8px; align-items: center; }
+    main {
+      display: grid;
+      grid-template-columns: minmax(320px, 420px) 1fr;
+      gap: 16px;
+      padding: 16px 20px;
+      max-width: 1400px;
+      margin: 0 auto;
+    }
+    @media (max-width: 860px) {
+      main { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+    .tab {
+      flex: 1;
+      padding: 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-weight: 500;
+    }
+    .tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+    input, textarea, select {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0d0f14;
+      color: var(--text);
+      font: inherit;
+    }
+    input[type="checkbox"] { width: auto; }
+    textarea { min-height: 76px; resize: vertical; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .btn {
+      padding: 9px 14px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn:disabled { opacity: 0.6; cursor: wait; }
+    .btn.secondary { background: transparent; color: var(--text); }
+    .loras-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+    .lora-row {
+      display: grid;
+      grid-template-columns: auto 1fr 72px auto;
+      gap: 6px;
+      align-items: center;
+      font-size: 12px;
+      padding: 6px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+    .lora-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .error {
+      color: var(--danger);
+      font-size: 13px;
+      white-space: pre-wrap;
+      margin-top: 10px;
+    }
+    .hidden { display: none; }
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .result-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      background: #0d0f14;
+    }
+    .result-item img { width: 100%; display: block; }
+    .result-actions { display: flex; gap: 8px; padding: 8px; }
+    .result-actions a, .result-actions button {
+      font-size: 12px;
+      padding: 5px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text);
+      text-decoration: none;
+      cursor: pointer;
+    }
+    pre.info {
+      margin-top: 12px;
+      padding: 10px;
+      border-radius: 6px;
+      background: #0d0f14;
+      border: 1px solid var(--border);
+      font-size: 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 220px;
+      overflow: auto;
+    }
+    .preview-img { max-width: 100%; max-height: 160px; margin-top: 6px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>sd-server Image Studio</h1>
+    <div class="auth-row">
+      <input id="apiKey" type="password" placeholder="ROUTER_API_KEY" autocomplete="off" style="width:220px">
+      <button id="connectBtn" class="btn secondary" type="button">Load Models</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="tabs">
+        <button id="tabTxt" class="tab active" type="button">Text to Image</button>
+        <button id="tabImg" class="tab" type="button">Image to Image</button>
+      </div>
+
+      <label for="modelSelect">Image Profile</label>
+      <select id="modelSelect"></select>
+
+      <label for="promptInput">Prompt</label>
+      <textarea id="promptInput" placeholder="Describe the image..."></textarea>
+
+      <label for="negInput">Negative Prompt</label>
+      <textarea id="negInput" style="min-height:48px"></textarea>
+
+      <div id="img2imgControls" class="hidden">
+        <label for="initFile">Init Image (PNG/JPEG/WebP, required for img2img)</label>
+        <input id="initFile" type="file" accept="image/png,image/jpeg,image/webp">
+        <img id="initPreview" class="preview-img hidden" alt="Init preview">
+
+        <label for="maskFile">Mask Image (PNG/JPEG/WebP, optional)</label>
+        <input id="maskFile" type="file" accept="image/png,image/jpeg,image/webp">
+
+        <label for="strengthInput">Denoising Strength (<span id="strengthVal">0.75</span>)</label>
+        <input id="strengthInput" type="range" min="0" max="1" step="0.05" value="0.75">
+      </div>
+
+      <div class="grid2">
+        <div><label for="widthInput">Width</label><input id="widthInput" type="number" value="1024" min="64" step="64"></div>
+        <div><label for="heightInput">Height</label><input id="heightInput" type="number" value="1024" min="64" step="64"></div>
+        <div><label for="stepsInput">Steps</label><input id="stepsInput" type="number" value="20" min="1"></div>
+        <div><label for="cfgInput">CFG Scale</label><input id="cfgInput" type="number" value="4.0" min="0" step="0.5"></div>
+        <div><label for="seedInput">Seed (-1 random)</label><input id="seedInput" type="number" value="-1"></div>
+        <div><label for="batchInput">Batch Size</label><input id="batchInput" type="number" value="1" min="1"></div>
+      </div>
+
+      <label>LoRAs (deferred — sent only on Generate)</label>
+      <div id="loraList" class="loras-list"></div>
+      <div id="loraHint" class="hint">Connect to scan local LoRAs without waking the model.</div>
+
+      <div style="margin-top:14px">
+        <button id="generateBtn" class="btn" type="button" style="width:100%">Generate</button>
+      </div>
+      <div id="statusText" class="hint"></div>
+      <div id="errorBox" class="error"></div>
+    </section>
+
+    <section class="card">
+      <h2 style="margin:0 0 10px;font-size:14px">Outputs</h2>
+      <div id="gallery" class="gallery"></div>
+      <pre id="infoBox" class="info hidden"></pre>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      const apiKeyInput = document.getElementById("apiKey");
+      const connectBtn = document.getElementById("connectBtn");
+      const tabTxt = document.getElementById("tabTxt");
+      const tabImg = document.getElementById("tabImg");
+      const img2imgControls = document.getElementById("img2imgControls");
+      const modelSelect = document.getElementById("modelSelect");
+      const promptInput = document.getElementById("promptInput");
+      const negInput = document.getElementById("negInput");
+      const initFile = document.getElementById("initFile");
+      const initPreview = document.getElementById("initPreview");
+      const maskFile = document.getElementById("maskFile");
+      const strengthInput = document.getElementById("strengthInput");
+      const strengthVal = document.getElementById("strengthVal");
+      const widthInput = document.getElementById("widthInput");
+      const heightInput = document.getElementById("heightInput");
+      const stepsInput = document.getElementById("stepsInput");
+      const cfgInput = document.getElementById("cfgInput");
+      const seedInput = document.getElementById("seedInput");
+      const batchInput = document.getElementById("batchInput");
+      const loraList = document.getElementById("loraList");
+      const loraHint = document.getElementById("loraHint");
+      const generateBtn = document.getElementById("generateBtn");
+      const statusText = document.getElementById("statusText");
+      const errorBox = document.getElementById("errorBox");
+      const gallery = document.getElementById("gallery");
+      const infoBox = document.getElementById("infoBox");
+
+      let mode = "txt2img";
+      let initDataUrl = "";
+      let maskDataUrl = "";
+      let loraRows = [];
+
+      function setError(msg) { errorBox.textContent = msg || ""; }
+      function setStatus(msg) { statusText.textContent = msg || ""; }
+
+      function numOr(el, fallback) {
+        const s = el.value.trim();
+        if (!s) return fallback;
+        const n = Number(s);
+        return Number.isFinite(n) ? n : fallback;
+      }
+
+      function normalizeImageData(raw) {
+        if (typeof raw !== "string" || !raw.trim()) return null;
+        if (raw.startsWith("data:")) {
+          return raw.startsWith("data:image/") && !raw.startsWith("data:image/svg") ? raw : null;
+        }
+        return "data:image/png;base64," + raw;
+      }
+
+      function setMode(next) {
+        mode = next;
+        tabTxt.classList.toggle("active", mode === "txt2img");
+        tabImg.classList.toggle("active", mode === "img2img");
+        img2imgControls.classList.toggle("hidden", mode !== "img2img");
+      }
+
+      async function postJson(path, body) {
+        const key = apiKeyInput.value.trim();
+        if (!key) throw new Error("Enter ROUTER_API_KEY first.");
+        const resp = await fetch(path, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + key
+          },
+          body: JSON.stringify(body)
+        });
+        const text = await resp.text();
+        let data = {};
+        if (text) {
+          try { data = JSON.parse(text); } catch (_err) { data = { detail: text }; }
+        }
+        if (!resp.ok) {
+          throw new Error(data.detail || data.error || ("HTTP " + resp.status));
+        }
+        return data;
+      }
+
+      function renderLoras(items) {
+        loraRows = [];
+        loraList.replaceChildren();
+        if (!items.length) {
+          loraHint.textContent = "No local LoRAs found for this profile.";
+          return;
+        }
+        loraHint.textContent = "Selected LoRAs are loaded only when clicking Generate.";
+        items.forEach((item) => {
+          const row = document.createElement("div");
+          row.className = "lora-row";
+
+          const chk = document.createElement("input");
+          chk.type = "checkbox";
+
+          const name = document.createElement("span");
+          name.className = "lora-name";
+          name.textContent = item.name;
+          name.title = item.path;
+
+          const mult = document.createElement("input");
+          mult.type = "number";
+          mult.step = "0.05";
+          mult.value = "1.0";
+          mult.title = "Multiplier";
+
+          const hnLabel = document.createElement("label");
+          hnLabel.style.margin = "0";
+          hnLabel.style.display = "flex";
+          hnLabel.style.gap = "3px";
+          hnLabel.style.alignItems = "center";
+          const hn = document.createElement("input");
+          hn.type = "checkbox";
+          const hnText = document.createElement("span");
+          hnText.textContent = "HN";
+          hnLabel.title = "is_high_noise";
+          hnLabel.append(hn, hnText);
+
+          row.append(chk, name, mult, hnLabel);
+          loraList.appendChild(row);
+          loraRows.push({ path: item.path, chk, mult, hn });
+        });
+      }
+
+      async function loadLoras(modelId) {
+        setError("");
+        if (!modelId) { renderLoras([]); return; }
+        try {
+          const data = await postJson("/v1/images/loras", { model: modelId });
+          if (modelSelect.value !== modelId) return;
+          renderLoras(Array.isArray(data.loras) ? data.loras : []);
+        } catch (err) {
+          if (modelSelect.value !== modelId) return;
+          renderLoras([]);
+          setError(err.message);
+        }
+      }
+
+      async function loadModels() {
+        setError("");
+        setStatus("Loading image profiles...");
+        try {
+          const data = await postJson("/v1/images/models", {});
+          const items = Array.isArray(data.data) ? data.data : [];
+          modelSelect.replaceChildren();
+          items.forEach((m) => {
+            const opt = document.createElement("option");
+            opt.value = m.id;
+            opt.textContent = m.id + " (" + m.model + ")";
+            modelSelect.appendChild(opt);
+          });
+          if (!items.length) {
+            setStatus("No kind: image profiles declared in settings.yaml.");
+            renderLoras([]);
+            return;
+          }
+          setStatus("Loaded " + items.length + " image profile(s).");
+          await loadLoras(modelSelect.value);
+        } catch (err) {
+          setStatus("");
+          setError(err.message);
+        }
+      }
+
+      function readFileAsDataUrl(file) {
+        if ((file.type && !file.type.startsWith("image/")) || file.type === "image/svg+xml") {
+          return Promise.reject(new Error("Only non-SVG image files are supported."));
+        }
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(new Error("Failed to read file."));
+          reader.readAsDataURL(file);
+        });
+      }
+
+      async function generate() {
+        setError("");
+        const model = modelSelect.value;
+        if (!model) { setError("Load and select an image profile first."); return; }
+        const prompt = promptInput.value.trim();
+        if (!prompt) { setError("Prompt is required."); return; }
+
+        const selectedLoras = loraRows
+          .filter((r) => r.chk.checked)
+          .map((r) => ({
+            path: r.path,
+            multiplier: numOr(r.mult, 1.0),
+            is_high_noise: Boolean(r.hn.checked)
+          }));
+
+        const payload = {
+          model,
+          prompt,
+          negative_prompt: negInput.value,
+          width: numOr(widthInput, 1024),
+          height: numOr(heightInput, 1024),
+          steps: numOr(stepsInput, 20),
+          cfg_scale: numOr(cfgInput, 4.0),
+          seed: numOr(seedInput, -1),
+          batch_size: numOr(batchInput, 1)
+        };
+        if (selectedLoras.length) payload.lora = selectedLoras;
+
+        let endpoint = "/v1/images/txt2img";
+        if (mode === "img2img") {
+          if (!initDataUrl) { setError("Upload an init image for img2img."); return; }
+          endpoint = "/v1/images/img2img";
+          payload.init_images = [initDataUrl];
+          payload.denoising_strength = numOr(strengthInput, 0.75);
+          if (maskDataUrl) payload.mask = maskDataUrl;
+        }
+
+        generateBtn.disabled = true;
+        setStatus("Generating...");
+        try {
+          const data = await postJson(endpoint, payload);
+          gallery.replaceChildren();
+          const images = Array.isArray(data.images) ? data.images : [];
+          let rendered = 0;
+          images.forEach((raw, idx) => {
+            const src = normalizeImageData(raw);
+            if (!src) return;
+            rendered += 1;
+            const card = document.createElement("div");
+            card.className = "result-item";
+
+            const img = document.createElement("img");
+            img.src = src;
+            img.alt = "Generated image " + (idx + 1);
+
+            const actions = document.createElement("div");
+            actions.className = "result-actions";
+
+            const dl = document.createElement("a");
+            dl.href = src;
+            dl.download = "sd-" + (idx + 1) + ".png";
+            dl.textContent = "Download";
+
+            const sendBtn = document.createElement("button");
+            sendBtn.type = "button";
+            sendBtn.textContent = "Send to img2img";
+            sendBtn.addEventListener("click", () => {
+              initDataUrl = src;
+              initPreview.src = src;
+              initPreview.classList.remove("hidden");
+              setMode("img2img");
+            });
+
+            actions.append(dl, sendBtn);
+            card.append(img, actions);
+            gallery.appendChild(card);
+          });
+          if (data.info) {
+            infoBox.textContent = typeof data.info === "string" ? data.info : JSON.stringify(data.info, null, 2);
+            infoBox.classList.remove("hidden");
+          } else {
+            infoBox.classList.add("hidden");
+          }
+          setStatus("Generated " + rendered + " image(s).");
+        } catch (err) {
+          setStatus("");
+          setError(err.message);
+        } finally {
+          generateBtn.disabled = false;
+        }
+      }
+
+      tabTxt.addEventListener("click", () => setMode("txt2img"));
+      tabImg.addEventListener("click", () => setMode("img2img"));
+      connectBtn.addEventListener("click", loadModels);
+      modelSelect.addEventListener("change", () => loadLoras(modelSelect.value));
+      strengthInput.addEventListener("input", () => { strengthVal.textContent = strengthInput.value; });
+      initFile.addEventListener("change", async () => {
+        if (!initFile.files || !initFile.files[0]) { initDataUrl = ""; initPreview.classList.add("hidden"); return; }
+        try {
+          initDataUrl = await readFileAsDataUrl(initFile.files[0]);
+          initPreview.src = initDataUrl;
+          initPreview.classList.remove("hidden");
+          setError("");
+        } catch (err) {
+          initDataUrl = "";
+          initPreview.classList.add("hidden");
+          setError(err.message);
+        }
+      });
+      maskFile.addEventListener("change", async () => {
+        if (!maskFile.files || !maskFile.files[0]) { maskDataUrl = ""; return; }
+        try {
+          maskDataUrl = await readFileAsDataUrl(maskFile.files[0]);
+          setError("");
+        } catch (err) {
+          maskDataUrl = "";
+          setError(err.message);
+        }
+      });
+      generateBtn.addEventListener("click", generate);
+    })();
+  </script>
+</body>
+</html>

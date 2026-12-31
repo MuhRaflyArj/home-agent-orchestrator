@@ -53,6 +53,7 @@ class TestSettingsConfig:
         assert settings.router.listen == "127.0.0.1:4000"
         assert set(settings.endpoints.keys()) == {"primary", "openrouter"}
         assert settings.profiles["supervisor"].endpoint == "primary"
+        assert settings.profiles["image"].kind == "image"
         assert settings.profiles["comfyui"].path == "/upstream/comfyui"
         assert settings.apps["qdrant"] is False
         assert settings.clients["hermes"] is True
@@ -107,6 +108,44 @@ class TestSettingsConfig:
                     },
                 }
             )
+
+    def test_image_profile_fields(self) -> None:
+        """Validates kind='image' and lora_dir constraints on ProfileConfig."""
+        base = {"endpoints": {"primary": {"base_url": "http://127.0.0.1:8080/v1"}}}
+        ok = SettingsConfig.model_validate(
+            {
+                **base,
+                "profiles": {
+                    "img": {
+                        "endpoint": "primary",
+                        "model": "sd-krea",
+                        "kind": "image",
+                        "lora_dir": "~/models/image/loras",
+                    }
+                },
+            }
+        )
+        assert ok.profiles["img"].kind == "image"
+        assert ok.profiles["img"].lora_dir == "~/models/image/loras"
+
+        bad_cases = [
+            {"endpoint": "primary", "model": "m", "lora_dir": "/tmp/loras"},
+            {"endpoint": "primary", "path": "/upstream/sd", "kind": "image"},
+            {
+                "endpoint": "primary",
+                "model": "sd",
+                "kind": "image",
+                "lora_dir": "/tmp/\x00loras",
+            },
+            {"endpoint": "primary", "model": "sd", "kind": "video"},
+            {"endpoint": "primary", "model": "bad/model", "kind": "image"},
+            {"endpoint": "primary", "model": ".", "kind": "image"},
+            {"endpoint": "primary", "model": "..", "kind": "image"},
+            {"endpoint": "primary", "model": "bad\x00model", "kind": "image"},
+        ]
+        for profile in bad_cases:
+            with pytest.raises(ValidationError):
+                SettingsConfig.model_validate({**base, "profiles": {"bad": profile}})
 
     def test_invalid_yaml(self, tmp_path: Path) -> None:
         """Raises ValueError with file context when settings.yaml has invalid YAML."""

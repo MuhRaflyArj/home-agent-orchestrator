@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -52,6 +54,8 @@ class ProfileConfig(BaseModel):
     endpoint: str = Field(min_length=1)
     model: str | None = Field(default=None, min_length=1)
     path: str | None = Field(default=None, min_length=1)
+    kind: Literal["image"] | None = None
+    lora_dir: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _validate_target(self) -> ProfileConfig:
@@ -59,6 +63,23 @@ class ProfileConfig(BaseModel):
             raise ValueError("Profile must set exactly one of 'model' or 'path'")
         if self.path is not None and not self.path.startswith("/"):
             raise ValueError(f"path must start with '/', got {self.path!r}")
+        if self.kind == "image" and self.model is None:
+            raise ValueError("kind='image' requires 'model'")
+        if self.lora_dir is not None:
+            if self.kind != "image":
+                raise ValueError("lora_dir requires kind='image'")
+            if "\x00" in self.lora_dir:
+                raise ValueError("lora_dir must not contain null bytes")
+        if (
+            self.kind == "image"
+            and self.model is not None
+            and (
+                self.model in {".", ".."}
+                or any(ch in self.model for ch in ("/", "\\", "?", "#", "%"))
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in self.model)
+            )
+        ):
+            raise ValueError(f"Invalid image model identifier: {self.model!r}")
         return self
 
 

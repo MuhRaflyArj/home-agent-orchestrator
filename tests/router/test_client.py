@@ -194,6 +194,29 @@ class TestRouterClient:
         assert "cookie" not in headers
         assert "x-hop-secret" not in headers
 
+    async def test_post_root_json(self) -> None:
+        """Strips /v1 for root-mounted JSON POST and forwards upstream Bearer auth."""
+        seen: dict[str, object] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["url"] = str(request.url)
+            seen["auth"] = request.headers.get("authorization")
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"images": ["abc"]})
+
+        cfg = EndpointConfig(base_url="http://127.0.0.1:8080/v1")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            upstream = RouterClient(cfg, "upstream-key", client)
+            resp = await upstream.post_root_json(
+                "/upstream/flux/sdapi/v1/txt2img",
+                {"prompt": "cat", "steps": 20},
+            )
+
+        assert resp.status_code == 200
+        assert seen["url"] == "http://127.0.0.1:8080/upstream/flux/sdapi/v1/txt2img"
+        assert seen["auth"] == "Bearer upstream-key"
+        assert seen["body"] == {"prompt": "cat", "steps": 20}
+
     async def test_transport_error(self) -> None:
         """Lets httpx.HTTPError propagate when the endpoint cannot be reached."""
 

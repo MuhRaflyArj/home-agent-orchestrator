@@ -101,6 +101,23 @@ class RouterClient:
             media_type=resp.headers.get("content-type", "application/json"),
         )
 
+    async def post_root_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+    ) -> ProxyResponse:
+        """Forward a JSON POST request to a root-mounted path (strips trailing /v1)."""
+        resp = await self.client.post(
+            _join_root_url(self.config.base_url, path),
+            json=payload,
+            headers=self._auth_headers(),
+        )
+        return ProxyResponse(
+            status_code=resp.status_code,
+            content=resp.content,
+            media_type=resp.headers.get("content-type", "application/json"),
+        )
+
     async def stream_json(
         self,
         path: str,
