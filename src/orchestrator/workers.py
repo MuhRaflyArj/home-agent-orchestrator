@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 import httpx
 
 from orchestrator.config import parse_loopback_listen
+from orchestrator.inference import inference_timeout
 from orchestrator.queue.models import TaskSpec, WorkerKind
 
 CliBinary = Literal["opencode", "hermes"]
@@ -347,7 +348,7 @@ class ApiWorkerAdapter:
         """Run the bounded chat-completions tool loop inside cwd."""
         if self._http_client is not None:
             return await self._execute_loop(self._http_client, task, prompt, cwd)
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with httpx.AsyncClient(timeout=inference_timeout(120.0)) as client:
             return await self._execute_loop(client, task, prompt, cwd)
 
 
