@@ -38,16 +38,18 @@ async def execute_job(
     """Run one queued job through worker, checks, report writing, and review gates."""
     router_url = f"http://{settings.router.listen}"
     run_dir = store.job_dir(job_id)
+    claim = store.claim_for_run(job_id)
+    if claim.outcome == "blocked":
+        write_job_artifacts(run_dir, claim.job, summary=claim.reason or "")
+        return claim.job
+    if claim.outcome != "claimed":
+        return claim.job
+
+    job = claim.job
     logs_dir = run_dir / "logs"
     outputs_dir = run_dir / "outputs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     outputs_dir.mkdir(parents=True, exist_ok=True)
-
-    blocker = store.check_prerequisites(job_id)
-    if blocker is not None:
-        return store.update_status(job_id, "blocked", error=blocker)
-
-    job = store.update_status(job_id, "running", increment_attempts=True)
     run_cwd = cwd or Path.cwd()
     check_outcomes: list[CheckOutcome] = []
     worker_output = ""

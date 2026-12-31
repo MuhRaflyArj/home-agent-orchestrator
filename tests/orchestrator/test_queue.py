@@ -3,25 +3,62 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import shutil
 from pathlib import Path
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
 from orchestrator.config import SettingsConfig
-from orchestrator.queue import JobStore, TaskSpec, load_queue_spec, load_task_spec
+from orchestrator.queue import (
+    JobRecord,
+    JobStore,
+    PrerequisiteCheck,
+    TaskSpec,
+    load_queue_spec,
+    load_task_spec,
+)
 from orchestrator.runner import execute_job
-from orchestrator.workers import WorkerResult
+from orchestrator.workers import WorkerAdapter, WorkerResult
+
+
+def _settings() -> SettingsConfig:
+    return SettingsConfig.model_validate(
+        {
+            "router": {"listen": "127.0.0.1:4000"},
+            "endpoints": {"primary": {"base_url": "http://127.0.0.1:8080/v1"}},
+            "profiles": {
+                "supervisor": {"endpoint": "primary", "model": "m"},
+                "code-worker": {"endpoint": "primary", "model": "m"},
+            },
+        }
+    )
 
 
 def _run_gate(
-    store: JobStore, settings: SettingsConfig, task: TaskSpec, job_id: str, worker: object
-):
-    return asyncio.run(
-        execute_job(
-            store, task, job_id, prompt="x", settings=settings, router_key="k", worker=worker
-        )  # type: ignore[arg-type]
-    )
+    store: JobStore,
+    settings: SettingsConfig,
+    task: TaskSpec,
+    job_id: str,
+    worker: WorkerAdapter,
+) -> JobRecord:
+    async def _invoke() -> JobRecord:
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"decision": "yes"}))
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await execute_job(
+                store,
+                task,
+                job_id,
+                prompt="x",
+                settings=settings,
+                router_key="k",
+                worker=worker,
+                http_client=client,
+            )
+
+    return asyncio.run(_invoke())
 
 
 class TestTaskSchemas:
@@ -158,50 +195,143 @@ class TestJobStore:
         assert store.next_runnable() is None
         assert store.get("a").status == "blocked"
 
-    def test_dependency_gate(self, tmp_path: Path) -> None:
-        """Pending, missing, and failed deps block execute_job before any worker runs."""
-        settings = SettingsConfig.model_validate(
-            {
-                "router": {"listen": "127.0.0.1:4000"},
-                "endpoints": {"primary": {"base_url": "http://127.0.0.1:8080/v1"}},
-                "profiles": {
-                    "supervisor": {"endpoint": "primary", "model": "m"},
-                    "code-worker": {"endpoint": "primary", "model": "m"},
-                },
-            }
-        )
+    def test_pending_dep_runs_after_completion(self, tmp_path: Path) -> None:
+        """Leaves child queued on pending dep and completes once the dep finishes."""
+        settings = _settings()
         calls: list[str] = []
 
         class FakeWorker:
             async def run(self, task: TaskSpec, prompt: str, cwd: Path) -> WorkerResult:
+                del prompt, cwd
                 calls.append(task.id)
                 return WorkerResult(ok=True, output="done")
 
         store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
         store.enqueue(TaskSpec(id="pre", title="Pre"), job_id="pre")
-        child = TaskSpec(id="child", title="Child", require_human_approval=True)
+        child = TaskSpec(id="child", title="Child")
         store.enqueue(child, job_id="child", depends_on=["pre"])
-        store.enqueue(child, job_id="orphan", depends_on=["ghost"])
-        store.enqueue(child, job_id="after-fail", depends_on=["pre"])
+
+        child_dir = store.job_dir("child")
+        shutil.rmtree(child_dir / "logs")
+        shutil.rmtree(child_dir / "outputs")
 
         pending = _run_gate(store, settings, child, "child", FakeWorker())
-        assert pending.status == "blocked" and "not completed" in str(pending.error)
-        missing = _run_gate(store, settings, child, "orphan", FakeWorker())
-        assert missing.status == "blocked" and "Missing dependency" in str(missing.error)
-        store.update_status("pre", "failed", error="boom")
-        failed = _run_gate(store, settings, child, "after-fail", FakeWorker())
-        assert failed.status == "blocked" and "failed or blocked" in str(failed.error)
+        assert pending.status == "queued"
+        assert pending.attempts == 0
+        assert pending.error is None
+        assert calls == []
+        assert not (child_dir / "logs").exists()
+        assert not (child_dir / "outputs").exists()
+
+        store.update_status("pre", "running", increment_attempts=True)
+        still_pending = _run_gate(store, settings, child, "child", FakeWorker())
+        assert still_pending.status == "queued"
+        assert still_pending.attempts == 0
+        assert calls == []
+
+        store.update_status("pre", "completed")
+        completed = _run_gate(store, settings, child, "child", FakeWorker())
+        assert completed.status == "completed"
+        assert completed.attempts == 1
+        assert calls == ["child"]
+        assert (child_dir / "logs").is_dir()
+        assert (child_dir / "outputs").is_dir()
+
+    def test_terminal_deps_block_with_artifacts(self, tmp_path: Path) -> None:
+        """Blocks missing, failed, blocked, and transitively failed deps with reports."""
+        settings = _settings()
+        calls: list[str] = []
+
+        class FakeWorker:
+            async def run(self, task: TaskSpec, prompt: str, cwd: Path) -> WorkerResult:
+                del prompt, cwd
+                calls.append(task.id)
+                return WorkerResult(ok=True, output="done")
+
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        child = TaskSpec(id="child", title="Child")
+        store.enqueue(child, job_id="orphan", depends_on=["ghost"])
+        store.enqueue(TaskSpec(id="root", title="Root"), job_id="root")
+        store.enqueue(child, job_id="direct-fail", depends_on=["root"])
+        store.enqueue(child, job_id="mid", depends_on=["root"])
+        store.enqueue(child, job_id="leaf", depends_on=["mid"])
+        store.enqueue(TaskSpec(id="blk", title="Blocked"), job_id="blk")
+        store.enqueue(child, job_id="after-blk", depends_on=["blk"])
+
+        store.update_status("root", "failed", error="boom")
+        store.update_status("blk", "blocked", error="stuck")
+
+        orphan_dir = store.job_dir("orphan")
+        shutil.rmtree(orphan_dir / "logs")
+        shutil.rmtree(orphan_dir / "outputs")
+
+        cases = [
+            ("orphan", "Missing dependency: ghost"),
+            ("direct-fail", "root (failed)"),
+            ("after-blk", "blk (blocked)"),
+            ("leaf", "root (failed)"),
+        ]
+        for jid, expected in cases:
+            result = _run_gate(store, settings, child, jid, FakeWorker())
+            assert result.status == "blocked"
+            assert result.attempts == 0
+            assert expected in str(result.error)
+            status_path = store.job_dir(jid) / "status.json"
+            report_path = store.job_dir(jid) / "report.md"
+            assert status_path.is_file()
+            assert report_path.is_file()
+            payload = json.loads(status_path.read_text(encoding="utf-8"))
+            assert payload["status"] == "blocked"
+            assert payload["attempts"] == 0
+            assert payload["error"] == result.error
+            report = report_path.read_text(encoding="utf-8")
+            assert "- Status: blocked" in report
+            assert str(result.error) in report
+
+        assert not (orphan_dir / "logs").exists()
+        assert not (orphan_dir / "outputs").exists()
         assert calls == []
 
     def test_check_prerequisites(self, tmp_path: Path) -> None:
-        """Reports missing, pending, and failed deps; clears once completed."""
+        """Classifies pending, missing, failed, blocked, transitive, and ready deps."""
         store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
         store.enqueue(TaskSpec(id="pre", title="Pre"), job_id="pre")
-        store.enqueue(TaskSpec(id="child", title="Child"), job_id="child", depends_on=["pre"])
+        store.enqueue(TaskSpec(id="mid", title="Mid"), job_id="mid", depends_on=["pre"])
+        store.enqueue(TaskSpec(id="leaf", title="Leaf"), job_id="leaf", depends_on=["mid"])
         store.enqueue(TaskSpec(id="orphan", title="Orphan"), job_id="orphan", depends_on=["ghost"])
-        assert "Missing dependency" in str(store.check_prerequisites("orphan"))
-        assert "not completed" in str(store.check_prerequisites("child"))
+
+        orphan_check = store.check_prerequisites("orphan")
+        assert orphan_check.state == "blocked"
+        assert "Missing dependency: ghost" in str(orphan_check.reason)
+
+        mid_check = store.check_prerequisites("mid")
+        assert mid_check.state == "pending"
+        assert "pre (queued)" in str(mid_check.reason)
+
+        store.update_status("pre", "running")
+        assert store.check_prerequisites("mid").state == "pending"
+        store.update_status("pre", "waiting_review")
+        assert store.check_prerequisites("mid").state == "pending"
+
         store.update_status("pre", "failed", error="boom")
-        assert store.check_prerequisites("child") == "Dependency failed or blocked"
+        leaf_check = store.check_prerequisites("leaf")
+        assert leaf_check.state == "blocked"
+        assert leaf_check.reason == "Dependency failed or blocked: pre (failed)"
+
         store.update_status("pre", "completed")
-        assert store.check_prerequisites("child") is None
+        assert store.check_prerequisites("mid") == PrerequisiteCheck(state="ready")
+
+    def test_claim_for_run_prevents_double_claim(self, tmp_path: Path) -> None:
+        """Claims a queued job once and reports not_queued on subsequent claims."""
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        store.enqueue(TaskSpec(id="solo", title="Solo"), job_id="solo")
+
+        first = store.claim_for_run("solo")
+        assert first.outcome == "claimed"
+        assert first.job.status == "running"
+        assert first.job.attempts == 1
+
+        second = store.claim_for_run("solo")
+        assert second.outcome == "not_queued"
+        assert second.job.status == "running"
+        assert second.job.attempts == 1
