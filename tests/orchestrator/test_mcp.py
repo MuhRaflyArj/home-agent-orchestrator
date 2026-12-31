@@ -74,6 +74,50 @@ class TestMcpProtocol:
         assert prompt_obj["2"]["inputs"]["text"] == "sunlit lab"
         assert prompt_obj["5"]["inputs"]["steps"] == 10
 
+    def test_comfyui_wait_failure_returns_error(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Returns isError=True instead of crashing when waited ComfyUI workflow fails."""
+        monkeypatch.setenv("ROUTER_API_KEY", "mcp-comfy-secret")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST" and request.url.path == "/upstream/comfyui/prompt":
+                return httpx.Response(200, json={"prompt_id": "cid-fail"})
+            if request.method == "GET" and request.url.path == "/upstream/comfyui/history/cid-fail":
+                return httpx.Response(
+                    200,
+                    json={
+                        "cid-fail": {
+                            "outputs": {},
+                            "status": {
+                                "status_str": "error",
+                                "messages": [
+                                    [
+                                        "execution_error",
+                                        {"exception_message": "node 4 OOM"},
+                                    ]
+                                ],
+                            },
+                        }
+                    },
+                )
+            return httpx.Response(404)
+
+        store = JobStore(tmp_path / "hao.db", tmp_path / "jobs")
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            server = McpServer(store, http_client=client)
+            res = server.call_tool(
+                "run_comfyui_workflow",
+                {
+                    "workflow_name": "image/txt2img_basic.json",
+                    "wait": True,
+                },
+            )
+        assert res["isError"] is True
+        assert "node 4 OOM" in res["content"][0]["text"]
+
     def test_remotion_tools(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Submits storyboards and polls render status against the loopback Remotion worker."""
         monkeypatch.setenv("ROUTER_API_KEY", "mcp-remotion-secret")

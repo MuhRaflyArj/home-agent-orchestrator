@@ -142,6 +142,165 @@ class TestComfyClient:
         assert result.saved_files == [tmp_path / "out.png"]
         assert (tmp_path / "out.png").read_bytes() == b"png-bytes"
 
+    def test_wait_for_outputs_partial_failure(self) -> None:
+        """Reports execution failure promptly instead of accepting partial output."""
+        calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            assert request.url.path == "/upstream/comfyui/history/pid-1"
+            calls += 1
+            return httpx.Response(
+                200,
+                json={
+                    "pid-1": {
+                        "outputs": {
+                            "7": {
+                                "images": [
+                                    {"filename": "partial.png", "subfolder": "", "type": "output"}
+                                ]
+                            }
+                        },
+                        "status": {
+                            "status_str": "error",
+                            "messages": [
+                                [
+                                    "execution_error",
+                                    {
+                                        "exception_message": "node 7 exploded",
+                                        "node_id": "7",
+                                        "node_type": "SaveImage",
+                                    },
+                                ]
+                            ],
+                        },
+                    }
+                },
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+            client = ComfyUIClient(
+                "http://127.0.0.1:4000/upstream/comfyui", api_key="t", client=http
+            )
+            with pytest.raises(RuntimeError, match="node 7 exploded"):
+                client.wait_for_outputs("pid-1", poll_interval=0.0, timeout=5.0)
+        assert calls == 1
+
+    def test_wait_for_outputs_empty_failure(self) -> None:
+        """Reports execution failure promptly instead of timing out on empty output."""
+        calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(
+                200,
+                json={
+                    "pid-1": {
+                        "outputs": {},
+                        "status": {
+                            "status_str": "error",
+                            "messages": [
+                                [
+                                    "execution_error",
+                                    {"exception_message": "model missing"},
+                                ]
+                            ],
+                        },
+                    }
+                },
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+            client = ComfyUIClient(
+                "http://127.0.0.1:4000/upstream/comfyui", api_key="t", client=http
+            )
+            with pytest.raises(RuntimeError, match="model missing"):
+                client.wait_for_outputs("pid-1", poll_interval=0.0, timeout=5.0)
+        assert calls == 1
+
+    def test_wait_for_outputs_interrupted_context(self) -> None:
+        """Includes event type and node context when execution_interrupted lacks a message."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "pid-1": {
+                        "outputs": {},
+                        "status": {
+                            "status_str": "error",
+                            "messages": [
+                                [
+                                    "execution_interrupted",
+                                    {"node_id": "5", "node_type": "KSampler"},
+                                ]
+                            ],
+                        },
+                    }
+                },
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+            client = ComfyUIClient(
+                "http://127.0.0.1:4000/upstream/comfyui", api_key="t", client=http
+            )
+            with pytest.raises(
+                RuntimeError,
+                match=r"execution_interrupted: node_id=5, node_type=KSampler",
+            ):
+                client.wait_for_outputs("pid-1", poll_interval=0.0, timeout=5.0)
+
+    def test_wait_for_outputs_malformed_messages(self) -> None:
+        """Ignores malformed or null entries in status.messages and still reports real errors."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "pid-1": {
+                        "outputs": {
+                            "7": {
+                                "images": [
+                                    {"filename": "ok.png", "subfolder": "", "type": "output"}
+                                ]
+                            }
+                        },
+                        "status": {
+                            "status_str": "success",
+                            "messages": [
+                                None,
+                                "bad",
+                                42,
+                                {"type": "execution_error", "data": {"exception_message": "old"}},
+                                ["only_one"],
+                                ["execution_start", {"prompt_id": "pid-1"}],
+                            ],
+                        },
+                    },
+                    "pid-2": {
+                        "outputs": {},
+                        "status": {
+                            "status_str": "error",
+                            "messages": [
+                                None,
+                                "noise",
+                                ["execution_error", {"exception_message": "real boom"}],
+                            ],
+                        },
+                    },
+                },
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+            client = ComfyUIClient(
+                "http://127.0.0.1:4000/upstream/comfyui", api_key="t", client=http
+            )
+            outputs = client.wait_for_outputs("pid-1", poll_interval=0.0, timeout=5.0)
+            assert outputs == [ComfyOutput(filename="ok.png")]
+            with pytest.raises(RuntimeError, match="real boom"):
+                client.wait_for_outputs("pid-2", poll_interval=0.0, timeout=5.0)
+
     def test_cli_and_live_check(
         self,
         tmp_path: Path,

@@ -359,6 +359,7 @@ class McpServer:
             KeyError,
             ValueError,
             OSError,
+            RuntimeError,
             sqlite3.Error,
             httpx.HTTPError,
         ) as exc:

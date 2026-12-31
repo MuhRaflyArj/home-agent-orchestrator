@@ -202,6 +202,48 @@ def check_static(
     ]
 
 
+def _history_failure(entry: dict[str, Any], prompt_id: str) -> str | None:
+    """Return the original execution failure from a history entry, if any."""
+    status = entry.get("status")
+    if not isinstance(status, dict):
+        return None
+    messages = status.get("messages")
+    if isinstance(messages, list):
+        for message in messages:
+            if not isinstance(message, (list, tuple)) or len(message) < 2:
+                continue
+            event_type, data = message[0], message[1]
+            if event_type not in ("execution_error", "execution_interrupted"):
+                continue
+            if isinstance(data, dict):
+                detail = data.get("exception_message") or data.get("message")
+                if isinstance(detail, str) and detail:
+                    return f"ComfyUI execution failed for {prompt_id}: {detail}"
+                node_parts = [
+                    f"{key}={data[key]}"
+                    for key in ("node_id", "node_type")
+                    if not isinstance(data.get(key), bool)
+                    and isinstance(data.get(key), (str, int))
+                    and str(data[key])
+                ]
+                if node_parts:
+                    return (
+                        f"ComfyUI execution failed for {prompt_id} "
+                        f"({event_type}: {', '.join(node_parts)})"
+                    )
+            return f"ComfyUI execution failed for {prompt_id} ({event_type})"
+    status_str = status.get("status_str")
+    if isinstance(status_str, str) and status_str.lower() in {
+        "error",
+        "failed",
+        "cancelled",
+        "canceled",
+        "interrupted",
+    }:
+        return f"ComfyUI execution failed for {prompt_id} with status {status_str}"
+    return None
+
+
 class ComfyUIClient:
     """Thin HTTP client for ComfyUI via the loopback router or a direct endpoint."""
 
@@ -299,6 +341,10 @@ class ComfyUIClient:
         while True:
             history = self.get_history(prompt_id)
             entry = history.get(prompt_id)
+            if isinstance(entry, dict):
+                failure = _history_failure(entry, prompt_id)
+                if failure is not None:
+                    raise RuntimeError(failure)
             if isinstance(entry, dict) and isinstance(entry.get("outputs"), dict):
                 outputs: list[ComfyOutput] = []
                 for node_out in entry["outputs"].values():
