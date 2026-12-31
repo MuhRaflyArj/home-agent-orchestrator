@@ -1,0 +1,55 @@
+services:
+  paperclip-db:
+    profiles: ["paperclip"]
+    image: postgres:17-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: "${PAPERCLIP_POSTGRES_USER:-paperclip}"
+      POSTGRES_PASSWORD: "${PAPERCLIP_POSTGRES_PASSWORD:-}"
+      POSTGRES_DB: "${PAPERCLIP_POSTGRES_DB:-paperclip}"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PAPERCLIP_POSTGRES_USER:-paperclip} -d ${PAPERCLIP_POSTGRES_DB:-paperclip}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - paperclip-pg-data:/var/lib/postgresql/data
+    networks:
+      - paperclip-internal
+
+  paperclip:
+    profiles: ["paperclip"]
+    image: ghcr.io/paperclipai/paperclip:latest
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:3100:3100"
+    environment:
+      PORT: "3100"
+      DATABASE_URL: "postgres://${PAPERCLIP_POSTGRES_USER:-paperclip}:${PAPERCLIP_POSTGRES_PASSWORD:-}@paperclip-db:5432/${PAPERCLIP_POSTGRES_DB:-paperclip}"
+      BETTER_AUTH_SECRET: "${PAPERCLIP_BETTER_AUTH_SECRET:-}"
+      PAPERCLIP_ALLOWED_HOSTNAMES: "127.0.0.1,localhost"
+      OPENAI_BASE_URL: "${ROUTER_DOCKER_URL:-http://127.0.0.1:4000}/v1"
+      OPENAI_API_KEY: "${ROUTER_API_KEY:-}"
+    volumes:
+      - paperclip-data:/paperclip
+    depends_on:
+      paperclip-db:
+        condition: service_healthy
+    networks:
+      - paperclip-internal
+      - hao-apps
+
+volumes:
+  paperclip-pg-data:
+  paperclip-data:
+
+networks:
+  paperclip-internal:
+    internal: true
+  hao-apps:
+    name: hao-apps
+    driver: bridge

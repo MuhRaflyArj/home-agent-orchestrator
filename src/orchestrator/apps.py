@@ -50,6 +50,11 @@ REQUIRED_PROFILE_SECRETS: dict[str, tuple[str, ...]] = {
     "open-webui": ("OPEN_WEBUI_SECRET_KEY",),
     "searxng": ("SEARXNG_SECRET",),
     "firecrawl": ("FIRECRAWL_POSTGRES_PASSWORD",),
+    "dify": ("DIFY_SECRET_KEY", "DIFY_DB_PASSWORD"),
+    "khoj": ("KHOJ_POSTGRES_PASSWORD", "KHOJ_ADMIN_PASSWORD", "KHOJ_DJANGO_SECRET_KEY"),
+    "paperclip": ("PAPERCLIP_POSTGRES_PASSWORD", "PAPERCLIP_BETTER_AUTH_SECRET"),
+    "penpot": ("PENPOT_SECRET_KEY", "PENPOT_POSTGRES_PASSWORD"),
+    "qdrant": ("QDRANT_API_KEY",),
 }
 
 
