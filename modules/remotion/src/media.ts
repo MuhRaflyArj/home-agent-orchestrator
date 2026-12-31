@@ -137,6 +137,37 @@ interface ComfyHistoryEntry {
       images?: Array<{ filename: string; subfolder?: string; type?: string }>;
     }
   >;
+  status?: {
+    status_str?: string;
+    messages?: Array<{ type?: string; data?: Record<string, unknown> }>;
+  };
+}
+
+function comfyExecutionFailure(
+  entry: ComfyHistoryEntry | undefined,
+  promptId: string,
+): string | null {
+  const messages = entry?.status?.messages;
+  if (Array.isArray(messages)) {
+    for (const message of messages) {
+      if (message.type !== "execution_error" && message.type !== "execution_interrupted") {
+        continue;
+      }
+      const detail = message.data?.exception_message ?? message.data?.message;
+      if (typeof detail === "string" && detail) {
+        return `ComfyUI execution failed for ${promptId}: ${detail}`;
+      }
+      return `ComfyUI execution failed for ${promptId}`;
+    }
+  }
+  const statusStr = entry?.status?.status_str;
+  if (
+    typeof statusStr === "string" &&
+    ["error", "failed", "cancelled", "canceled", "interrupted"].includes(statusStr.toLowerCase())
+  ) {
+    return `ComfyUI execution failed for ${promptId} with status ${statusStr}`;
+  }
+  return null;
 }
 
 function findComfyOutputImage(
@@ -195,6 +226,10 @@ export async function generateComfyuiImage(opts: {
       throw new Error(`ComfyUI history poll failed with HTTP ${histResp.status}`);
     }
     const history = (await histResp.json()) as Record<string, ComfyHistoryEntry>;
+    const failure = comfyExecutionFailure(history[submitted.prompt_id], submitted.prompt_id);
+    if (failure) {
+      throw new Error(failure);
+    }
     outputImage = findComfyOutputImage(history[submitted.prompt_id]);
     if (outputImage) {
       break;
