@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from pathlib import Path
 
 import httpx
 import pytest
+from starlette.requests import Request
+from starlette.responses import StreamingResponse
 
-from conftest import make_router_client, set_router_env
+from conftest import make_router_client, make_test_settings, set_router_env
 from orchestrator.config import SettingsConfig
+from router.app import _consume_sse_chunk, create_app
 
 
 class TestRouterAuth:
@@ -280,6 +285,497 @@ class TestRouterRoutes:
         assert resp.status_code == 400
         assert resp.json()["detail"] == "Invalid JSON request body"
         assert not upstream_called
+
+
+class TestRouterStreamingTelemetry:
+    ROUTE_LABELS = 'endpoint="primary",profile="chat-default",route="/v1/chat/completions"'
+    REQ_200_LABELS = (
+        'endpoint="primary",profile="chat-default",route="/v1/chat/completions",status_code="200"'
+    )
+    PROMPT_LABELS = 'endpoint="primary",profile="chat-default",kind="prompt"'
+    COMPLETION_LABELS = 'endpoint="primary",profile="chat-default",kind="completion"'
+
+    @staticmethod
+    def _sample_lines(metrics_text: str, metric: str) -> list[str]:
+        return [
+            line
+            for line in metrics_text.splitlines()
+            if line.startswith(f"{metric}{{") or line.startswith(f"{metric} ")
+        ]
+
+    @staticmethod
+    def _find_sample(metrics_text: str, metric: str, labels: str) -> str | None:
+        prefix = f"{metric}{{{labels}}} "
+        for line in metrics_text.splitlines():
+            if line.startswith(prefix):
+                return line[len(prefix) :]
+        return None
+
+    @staticmethod
+    def _duration_sum(metrics_text: str) -> float:
+        match = re.search(
+            r"^hao_router_request_duration_seconds_sum\{[^}]*\} ([0-9.]+)$",
+            metrics_text,
+            re.MULTILINE,
+        )
+        assert match is not None, metrics_text
+        return float(match.group(1))
+
+    async def test_delayed_stream_records_duration_and_usage(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Records duration through a delayed stream and usage from its final chunk."""
+        set_router_env(monkeypatch)
+        first = b'data: {"id":"1","choices":[{"delta":{"content":"hi"}}]}\n\n'
+        final = (
+            b'data: {"id":"1","choices":[],"usage":'
+            b'{"prompt_tokens":11,"completion_tokens":7}}\n\ndata: [DONE]\n\n'
+        )
+
+        class DelayedStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield first
+                await asyncio.sleep(0.2)
+                yield final
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                stream=DelayedStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(handler) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                headers=headers,
+                json={"model": "chat-default", "stream": True, "messages": []},
+            )
+            assert resp.status_code == 200
+            assert resp.content == first + final
+            metrics = await client.get("/metrics", headers=headers)
+        assert metrics.status_code == 200
+        assert self._duration_sum(metrics.text) >= 0.2
+        assert (
+            self._find_sample(
+                metrics.text, "hao_router_request_duration_seconds_count", self.ROUTE_LABELS
+            )
+            == "1"
+        )
+        assert (
+            self._find_sample(metrics.text, "hao_router_tokens_total", self.PROMPT_LABELS) == "11"
+        )
+        assert (
+            self._find_sample(metrics.text, "hao_router_tokens_total", self.COMPLETION_LABELS)
+            == "7"
+        )
+        assert (
+            self._find_sample(metrics.text, "hao_router_requests_total", self.REQ_200_LABELS) == "1"
+        )
+        assert self._sample_lines(metrics.text, "hao_router_upstream_errors_total") == []
+
+    async def test_split_final_usage_chunk(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Parses token usage when a single final SSE data line is split across chunks."""
+        set_router_env(monkeypatch)
+        part1 = b'data: {"id":"1","choices":[],"us'
+        part2 = b'age":{"prompt_tokens":13,"completion_tokens":9}}\n\ndata: [DONE]\n\n'
+
+        class SplitStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield part1
+                yield part2
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                stream=SplitStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(handler) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                headers=headers,
+                json={"model": "chat-default", "stream": True, "messages": []},
+            )
+            assert resp.status_code == 200
+            assert resp.content == part1 + part2
+            metrics = await client.get("/metrics", headers=headers)
+        assert (
+            self._find_sample(metrics.text, "hao_router_tokens_total", self.PROMPT_LABELS) == "13"
+        )
+        assert (
+            self._find_sample(metrics.text, "hao_router_tokens_total", self.COMPLETION_LABELS)
+            == "9"
+        )
+        assert (
+            self._find_sample(
+                metrics.text, "hao_router_request_duration_seconds_count", self.ROUTE_LABELS
+            )
+            == "1"
+        )
+        assert (
+            self._find_sample(metrics.text, "hao_router_requests_total", self.REQ_200_LABELS) == "1"
+        )
+        assert self._sample_lines(metrics.text, "hao_router_upstream_errors_total") == []
+
+    async def test_trailing_usage_without_newline(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Flushes and parses a final SSE data line that omits a trailing newline."""
+        set_router_env(monkeypatch)
+        first = b'data: {"id":"1","choices":[{"delta":{"content":"hi"}}]}\n\n'
+        trailing = (
+            b'data: {"id":"1","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":4}}'
+        )
+
+        class TrailingStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield first
+                yield trailing
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                stream=TrailingStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(handler) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                headers=headers,
+                json={"model": "chat-default", "stream": True, "messages": []},
+            )
+            assert resp.status_code == 200
+            assert resp.content == first + trailing
+            metrics = await client.get("/metrics", headers=headers)
+        assert self._find_sample(metrics.text, "hao_router_tokens_total", self.PROMPT_LABELS) == "5"
+        assert (
+            self._find_sample(metrics.text, "hao_router_tokens_total", self.COMPLETION_LABELS)
+            == "4"
+        )
+        assert (
+            self._find_sample(
+                metrics.text, "hao_router_request_duration_seconds_count", self.ROUTE_LABELS
+            )
+            == "1"
+        )
+        assert (
+            self._find_sample(metrics.text, "hao_router_requests_total", self.REQ_200_LABELS) == "1"
+        )
+        assert self._sample_lines(metrics.text, "hao_router_upstream_errors_total") == []
+
+    async def test_interrupted_stream_records_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Records an upstream interruption after the first chunk with upstream_error=1."""
+        set_router_env(monkeypatch)
+        first = b'data: {"id":"1","choices":[{"delta":{"content":"hi"}}]}\n\n'
+
+        class FailingStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield first
+                raise httpx.ReadError("stream broke")
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                stream=FailingStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        headers = {"Authorization": "Bearer router-secret"}
+        async with make_router_client(handler) as client:
+            with pytest.raises(httpx.ReadError):
+                async with client.stream(
+                    "POST",
+                    "/v1/chat/completions",
+                    headers=headers,
+                    json={"model": "chat-default", "stream": True, "messages": []},
+                ) as resp:
+                    async for chunk in resp.aiter_bytes():
+                        assert chunk == first
+            metrics = await client.get("/metrics", headers=headers)
+        assert (
+            self._find_sample(metrics.text, "hao_router_requests_total", self.REQ_200_LABELS) == "1"
+        )
+        assert (
+            self._find_sample(
+                metrics.text, "hao_router_request_duration_seconds_count", self.ROUTE_LABELS
+            )
+            == "1"
+        )
+        assert (
+            self._find_sample(metrics.text, "hao_router_upstream_errors_total", self.ROUTE_LABELS)
+            == "1"
+        )
+
+    async def test_consumer_close_early_not_upstream_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Records early client disconnect once without blaming the upstream."""
+        set_router_env(monkeypatch)
+        first = b'data: {"id":"1","choices":[{"delta":{"content":"hi"}}]}\n\n'
+        stream_closed = False
+        first_chunk_sent = asyncio.Event()
+
+        class InfiniteStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield first
+                await asyncio.sleep(10)
+
+            async def aclose(self) -> None:
+                nonlocal stream_closed
+                stream_closed = True
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                stream=InfiniteStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        app = create_app(make_test_settings(), http_client=mock_client)
+        body = json.dumps({"model": "chat-default", "stream": True, "messages": []}).encode()
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/v1/chat/completions",
+            "raw_path": b"/v1/chat/completions",
+            "query_string": b"",
+            "headers": [
+                (b"authorization", b"Bearer router-secret"),
+                (b"content-type", b"application/json"),
+            ],
+        }
+        sent_request = False
+        seen_body: list[bytes] = []
+
+        async def receive():
+            nonlocal sent_request
+            if not sent_request:
+                sent_request = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            await first_chunk_sent.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message["type"] == "http.response.body" and message.get("body"):
+                seen_body.append(message["body"])
+                first_chunk_sent.set()
+
+        try:
+            await app(scope, receive, send)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://127.0.0.1:4000",
+            ) as client:
+                metrics = await client.get(
+                    "/metrics", headers={"Authorization": "Bearer router-secret"}
+                )
+        finally:
+            await mock_client.aclose()
+
+        assert seen_body == [first]
+        assert stream_closed is True
+        assert (
+            self._find_sample(metrics.text, "hao_router_requests_total", self.REQ_200_LABELS) == "1"
+        )
+        assert (
+            self._find_sample(
+                metrics.text, "hao_router_request_duration_seconds_count", self.ROUTE_LABELS
+            )
+            == "1"
+        )
+        assert self._sample_lines(metrics.text, "hao_router_upstream_errors_total") == []
+
+    async def test_consumer_error_not_upstream_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Does not mark downstream exceptions thrown into the stream as upstream errors."""
+        set_router_env(monkeypatch)
+        first = b'data: {"id":"1","choices":[{"delta":{"content":"hi"}}]}\n\n'
+        stream_closed = False
+
+        class OpenStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield first
+                yield b'data: {"id":"1","choices":[{"delta":{"content":"bye"}}]}\n\n'
+
+            async def aclose(self) -> None:
+                nonlocal stream_closed
+                stream_closed = True
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                stream=OpenStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        app = create_app(make_test_settings(), http_client=mock_client)
+        chat_route = next(
+            route for route in app.routes if getattr(route, "path", None) == "/v1/chat/completions"
+        )
+        body = json.dumps({"model": "chat-default", "stream": True, "messages": []}).encode()
+        sent = False
+
+        async def receive():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        request = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/v1/chat/completions",
+                "raw_path": b"/v1/chat/completions",
+                "query_string": b"",
+                "headers": [(b"content-type", b"application/json")],
+            },
+            receive=receive,
+        )
+        try:
+            response = await chat_route.endpoint(request)
+            assert isinstance(response, StreamingResponse)
+            agen = response.body_iterator
+            assert await agen.__anext__() == first
+            with pytest.raises(RuntimeError, match="downstream boom"):
+                await agen.athrow(RuntimeError("downstream boom"))
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://127.0.0.1:4000",
+            ) as client:
+                metrics = await client.get(
+                    "/metrics", headers={"Authorization": "Bearer router-secret"}
+                )
+        finally:
+            await mock_client.aclose()
+
+        assert stream_closed is True
+        assert (
+            self._find_sample(metrics.text, "hao_router_requests_total", self.REQ_200_LABELS) == "1"
+        )
+        assert (
+            self._find_sample(
+                metrics.text, "hao_router_request_duration_seconds_count", self.ROUTE_LABELS
+            )
+            == "1"
+        )
+        assert self._sample_lines(metrics.text, "hao_router_upstream_errors_total") == []
+
+    async def test_unstarted_stream_closed_on_background(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Closes upstream stream and records once when response is never iterated."""
+        set_router_env(monkeypatch)
+        stream_closed = False
+
+        class NeverStartedStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                raise AssertionError("stream should not be iterated")
+
+            async def aclose(self) -> None:
+                nonlocal stream_closed
+                stream_closed = True
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                stream=NeverStartedStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        app = create_app(make_test_settings(), http_client=mock_client)
+        chat_route = next(
+            route for route in app.routes if getattr(route, "path", None) == "/v1/chat/completions"
+        )
+        body = json.dumps({"model": "chat-default", "stream": True, "messages": []}).encode()
+        sent = False
+
+        async def receive():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        request = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/v1/chat/completions",
+                "raw_path": b"/v1/chat/completions",
+                "query_string": b"",
+                "headers": [(b"content-type", b"application/json")],
+            },
+            receive=receive,
+        )
+        try:
+            response = await chat_route.endpoint(request)
+            assert isinstance(response, StreamingResponse)
+            assert response.background is not None
+            await response.background()
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://127.0.0.1:4000",
+            ) as client:
+                metrics = await client.get(
+                    "/metrics", headers={"Authorization": "Bearer router-secret"}
+                )
+        finally:
+            await mock_client.aclose()
+
+        assert stream_closed is True
+        assert (
+            self._find_sample(metrics.text, "hao_router_requests_total", self.REQ_200_LABELS) == "1"
+        )
+        assert (
+            self._find_sample(
+                metrics.text, "hao_router_request_duration_seconds_count", self.ROUTE_LABELS
+            )
+            == "1"
+        )
+        assert self._sample_lines(metrics.text, "hao_router_upstream_errors_total") == []
+
+    def test_sse_line_buffer_is_bounded(self) -> None:
+        """Drops oversized SSE lines without newline and still parses the next line."""
+        buffer = bytearray()
+        collected: dict[str, int] = {}
+        discarding = False
+        discarding = _consume_sse_chunk(
+            buffer,
+            b"data: " + b"x" * 40,
+            collected,
+            discarding=discarding,
+            max_line_bytes=64,
+        )
+        assert len(buffer) <= 64
+        discarding = _consume_sse_chunk(
+            buffer,
+            b"y" * 40,
+            collected,
+            discarding=discarding,
+            max_line_bytes=64,
+        )
+        assert discarding is True
+        assert len(buffer) == 0
+        discarding = _consume_sse_chunk(
+            buffer,
+            b'z\ndata: {"usage":{"prompt_tokens":3,"completion_tokens":2}}\n',
+            collected,
+            discarding=discarding,
+            max_line_bytes=64,
+        )
+        assert discarding is False
+        assert collected == {"prompt": 3, "completion": 2}
 
 
 class TestSdStudioRoutes:

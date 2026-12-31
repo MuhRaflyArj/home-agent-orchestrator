@@ -134,6 +134,38 @@ class TestRouterClient:
         assert stream.status_code == 200
         assert data == sse
 
+    async def test_stream_json_aclose_unstarted(self) -> None:
+        """Closes the underlying upstream response even if chunks is never iterated."""
+        closed = False
+
+        class UnstartedStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                raise AssertionError("stream should not be iterated")
+
+            async def aclose(self) -> None:
+                nonlocal closed
+                closed = True
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                stream=UnstartedStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        cfg = EndpointConfig(base_url="http://127.0.0.1:8080/v1")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            upstream = RouterClient(cfg, "secret-key", client)
+            stream = await upstream.stream_json(
+                "/v1/chat/completions",
+                {"messages": []},
+                model="muse-glimmer-30b",
+            )
+            await stream.aclose()
+            await stream.aclose()
+
+        assert closed is True
+
     async def test_post_multipart(self) -> None:
         """Forwards multipart form data and file upload with rewritten model."""
         seen_url = ""
