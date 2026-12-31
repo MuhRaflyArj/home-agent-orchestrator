@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import math
@@ -16,6 +17,7 @@ from typing import Any
 import httpx
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
+from starlette.background import BackgroundTask
 
 from orchestrator.config.models import ProfileConfig, SettingsConfig
 from router.client import ProxyResponse, RouterClient
@@ -23,6 +25,7 @@ from router.telemetry import LangfuseEmitter, RouterMetrics, extract_token_usage
 
 SD_UI_PATH = Path(__file__).with_name("sd_ui.html")
 _LORA_EXTENSIONS = frozenset({".safetensors", ".gguf", ".ckpt", ".pt"})
+_MAX_SSE_LINE_BYTES = 1024 * 1024
 _SD_UI_HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -33,14 +36,52 @@ _SD_UI_HEADERS = {
 }
 
 
-def _sse_line_usage(line: bytes) -> dict[str, int]:
+def _sse_line_usage(line: bytes | bytearray) -> dict[str, int]:
     stripped = line.strip()
     if not stripped.startswith(b"data:"):
         return {}
     payload = stripped[5:].strip()
     if not payload or payload == b"[DONE]":
         return {}
-    return extract_token_usage(payload)
+    return extract_token_usage(bytes(payload))
+
+
+def _consume_sse_chunk(
+    buffer: bytearray,
+    chunk: bytes,
+    collected: dict[str, int],
+    *,
+    discarding: bool = False,
+    max_line_bytes: int = _MAX_SSE_LINE_BYTES,
+) -> bool:
+    """Scan SSE bytes into complete lines without unbounded buffering."""
+    pos = 0
+    if discarding:
+        nl = chunk.find(b"\n")
+        if nl == -1:
+            return True
+        pos = nl + 1
+        discarding = False
+
+    while True:
+        nl = chunk.find(b"\n", pos)
+        if nl == -1:
+            break
+        if buffer:
+            if len(buffer) + (nl - pos) <= max_line_bytes:
+                buffer.extend(chunk[pos:nl])
+                collected.update(_sse_line_usage(buffer))
+            buffer.clear()
+        elif nl - pos <= max_line_bytes:
+            collected.update(_sse_line_usage(chunk[pos:nl]))
+        pos = nl + 1
+
+    if pos < len(chunk):
+        if len(buffer) + (len(chunk) - pos) > max_line_bytes:
+            buffer.clear()
+            return True
+        buffer.extend(chunk[pos:])
+    return False
 
 
 def _to_response(proxy_resp: ProxyResponse) -> Response:
@@ -222,20 +263,17 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Unknown profile: {profile_name!r}")
         return profile, clients[profile.endpoint]
 
-    async def observe(
+    def record_metrics(
         *,
         endpoint: str,
         profile: str,
         route: str,
-        model: str,
         status_code: int,
         started: float,
         content: bytes = b"",
         upstream_error: bool = False,
-        error: str | None = None,
-        request_payload: dict[str, Any] | None = None,
         usage: dict[str, int] | None = None,
-    ) -> None:
+    ) -> tuple[float, dict[str, int] | None]:
         duration = time.monotonic() - started
         if usage is None:
             usage = extract_token_usage(content) if content and status_code < 400 else None
@@ -250,6 +288,32 @@ def create_app(
             usage=usage,
             upstream_error=upstream_error,
         )
+        return duration, usage
+
+    async def observe(
+        *,
+        endpoint: str,
+        profile: str,
+        route: str,
+        model: str,
+        status_code: int,
+        started: float,
+        content: bytes = b"",
+        upstream_error: bool = False,
+        error: str | None = None,
+        request_payload: dict[str, Any] | None = None,
+        usage: dict[str, int] | None = None,
+    ) -> None:
+        duration, resolved_usage = record_metrics(
+            endpoint=endpoint,
+            profile=profile,
+            route=route,
+            status_code=status_code,
+            started=started,
+            content=content,
+            upstream_error=upstream_error,
+            usage=usage,
+        )
         await langfuse.emit_generation(
             endpoint=endpoint,
             profile=profile,
@@ -257,7 +321,7 @@ def create_app(
             model=model,
             status_code=status_code,
             duration_sec=duration,
-            usage=usage,
+            usage=resolved_usage,
             error=error,
             request_payload=request_payload,
         )
@@ -282,46 +346,90 @@ def create_app(
         try:
             if allow_stream and payload.get("stream"):
                 stream = await upstream.stream_json(path, payload, model=model)
+                buffer = bytearray()
+                collected: dict[str, int] = {}
+                discarding = False
+                error: str | None = None
+                upstream_error = False
+                observed = False
+                stream_closed = False
+                langfuse_sent = False
+                duration = 0.0
+                resolved_usage: dict[str, int] | None = None
+
+                def _record_once() -> None:
+                    nonlocal observed, duration, resolved_usage
+                    if observed:
+                        return
+                    observed = True
+                    # Flush a trailing line without newline before recording.
+                    if buffer:
+                        collected.update(_sse_line_usage(buffer))
+                        buffer.clear()
+                    duration, resolved_usage = record_metrics(
+                        endpoint=profile.endpoint,
+                        profile=profile_name,
+                        route=path,
+                        status_code=stream.status_code,
+                        started=started,
+                        usage=collected or None,
+                        upstream_error=upstream_error,
+                    )
+
+                async def _finalize(*, emit_trace: bool) -> None:
+                    nonlocal stream_closed, langfuse_sent
+                    _record_once()
+                    try:
+                        if not stream_closed:
+                            await stream.aclose()
+                            stream_closed = True
+                    finally:
+                        if emit_trace and not langfuse_sent:
+                            langfuse_sent = True
+                            await langfuse.emit_generation(
+                                endpoint=profile.endpoint,
+                                profile=profile_name,
+                                route=path,
+                                model=model,
+                                status_code=stream.status_code,
+                                duration_sec=duration,
+                                usage=resolved_usage,
+                                error=error,
+                                request_payload=payload,
+                            )
 
                 async def _observed_chunks() -> AsyncIterator[bytes]:
-                    buffer = bytearray()
-                    collected: dict[str, int] = {}
-                    error: str | None = None
-                    upstream_error = False
+                    nonlocal discarding, error, upstream_error
+                    cancelled = False
+                    iterator = stream.chunks.__aiter__()
                     try:
-                        async for chunk in stream.chunks:
-                            buffer.extend(chunk)
-                            while b"\n" in buffer:
-                                line, _, rest = bytes(buffer).partition(b"\n")
-                                buffer = bytearray(rest)
-                                collected.update(_sse_line_usage(line))
+                        while True:
+                            try:
+                                chunk = await iterator.__anext__()
+                            except StopAsyncIteration:
+                                break
+                            except Exception as exc:  # noqa: BLE001 - record then re-raise
+                                error = str(exc)
+                                upstream_error = True
+                                raise
+                            discarding = _consume_sse_chunk(
+                                buffer,
+                                chunk,
+                                collected,
+                                discarding=discarding,
+                            )
                             yield chunk
-                    except Exception as exc:  # noqa: BLE001 - record then re-raise
-                        error = str(exc)
-                        upstream_error = True
+                    except (asyncio.CancelledError, GeneratorExit):
+                        cancelled = True
                         raise
                     finally:
-                        # Flush a trailing line without newline, then record once.
-                        if buffer:
-                            collected.update(_sse_line_usage(bytes(buffer)))
-                            buffer.clear()
-                        await observe(
-                            endpoint=profile.endpoint,
-                            profile=profile_name,
-                            route=path,
-                            model=model,
-                            status_code=stream.status_code,
-                            started=started,
-                            request_payload=payload,
-                            usage=collected or None,
-                            upstream_error=upstream_error,
-                            error=error,
-                        )
+                        await _finalize(emit_trace=not cancelled)
 
                 return StreamingResponse(
                     _observed_chunks(),
                     status_code=stream.status_code,
                     media_type=stream.media_type,
+                    background=BackgroundTask(_finalize, emit_trace=True),
                 )
             resp = await upstream.post_json(path, payload, model=model)
             await observe(

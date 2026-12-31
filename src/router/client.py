@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -45,6 +45,14 @@ class StreamResult:
     chunks: AsyncIterator[bytes]
     status_code: int = 200
     media_type: str = "text/event-stream"
+    _close: Callable[[], Awaitable[None]] | None = None
+
+    async def aclose(self) -> None:
+        """Close the underlying upstream response even if iteration never started."""
+        if self._close is not None:
+            await self._close()
+        elif isinstance(self.chunks, AsyncGenerator):
+            await self.chunks.aclose()
 
 
 def filter_forward_headers(headers: Mapping[str, str]) -> dict[str, str]:
@@ -136,17 +144,26 @@ class RouterClient:
         )
         resp = await self.client.send(req, stream=True)
 
+        closed = False
+
+        async def _close() -> None:
+            nonlocal closed
+            if not closed:
+                await resp.aclose()
+                closed = True
+
         async def _iter() -> AsyncIterator[bytes]:
             try:
                 async for chunk in resp.aiter_bytes():
                     yield chunk
             finally:
-                await resp.aclose()
+                await _close()
 
         return StreamResult(
             chunks=_iter(),
             status_code=resp.status_code,
             media_type=resp.headers.get("content-type", "text/event-stream"),
+            _close=_close,
         )
 
     async def post_multipart(
