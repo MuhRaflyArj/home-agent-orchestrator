@@ -189,3 +189,78 @@ class TestQueueCli:
 
         logs = cli_runner.invoke(app, ["logs", "j2", "--db", str(db), "--jobs-dir", str(jobs_dir)])
         assert logs.exit_code == 0 and "log ok" in logs.output
+
+
+class TestSyncConfigsCli:
+    def test_dry_run(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Prints rendered configs in dry-run mode without requiring or leaking secrets."""
+        monkeypatch.delenv("ROUTER_API_KEY", raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text("ROUTER_API_KEY=cli-secret\n", encoding="utf-8")
+
+        result = cli_runner.invoke(
+            app,
+            [
+                "sync-configs",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(env_file),
+                "--dry-run",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "[dry-run] hermes:" in result.output
+        assert "<ROUTER_API_KEY>" in result.output
+        assert "cli-secret" not in result.output
+
+    def test_write_and_unknown(self, cli_runner: CliRunner, tmp_path: Path) -> None:
+        """Writes client configs to custom paths and rejects unknown --client values."""
+        env_file = tmp_path / ".env"
+        env_file.write_text("ROUTER_API_KEY=cli-secret\n", encoding="utf-8")
+        hermes_dir = tmp_path / "hermes"
+        opencode_path = tmp_path / "opencode.json"
+        obsidian_path = tmp_path / "obsidian.json"
+
+        ok = cli_runner.invoke(
+            app,
+            [
+                "sync-configs",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(env_file),
+                "--hermes-dir",
+                str(hermes_dir),
+                "--opencode-path",
+                str(opencode_path),
+                "--obsidian-path",
+                str(obsidian_path),
+            ],
+        )
+        assert ok.exit_code == 0, ok.output
+        assert "[written] hermes:" in ok.output
+        assert "cli-secret" not in ok.output
+        assert (hermes_dir / "config.yaml").is_file()
+        assert (hermes_dir / ".env").is_file()
+        assert opencode_path.is_file()
+        assert obsidian_path.is_file()
+
+        bad = cli_runner.invoke(
+            app,
+            [
+                "sync-configs",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--client",
+                "unknown",
+                "--dry-run",
+            ],
+        )
+        assert bad.exit_code == 1
+        assert "Unknown client" in bad.output

@@ -11,6 +11,7 @@ import typer
 import uvicorn
 from dotenv import load_dotenv
 
+from orchestrator.clients import sync_client_configs
 from orchestrator.config import load_settings, parse_loopback_listen, validate_settings
 from orchestrator.mcp_server import McpServer, create_mcp_app
 from orchestrator.queue import JobStatus, JobStore, load_task_spec
@@ -316,6 +317,61 @@ def mcp_cmd(
 
     store = _open_store(db, jobs_dir)
     uvicorn.run(create_mcp_app(store), host=listen_host, port=listen_port)
+
+
+@app.command("sync-configs")
+def sync_configs_cmd(
+    settings: SettingsOption = Path("settings.yaml"),
+    env_file: EnvFileOption = Path(".env"),
+    client: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--client",
+            help="Limit sync to specific client(s): hermes, opencode, obsidian.",
+        ),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Print rendered configs without writing files."),
+    ] = False,
+    hermes_dir: Annotated[
+        Path | None,
+        typer.Option("--hermes-dir", help="Override ~/.hermes output directory."),
+    ] = None,
+    opencode_path: Annotated[
+        Path | None,
+        typer.Option("--opencode-path", help="Override OpenCode opencode.json output path."),
+    ] = None,
+    obsidian_path: Annotated[
+        Path | None,
+        typer.Option("--obsidian-path", help="Override Obsidian reference JSON output path."),
+    ] = None,
+) -> None:
+    """Generate idempotent configs for Hermes Agent, OpenCode, and Obsidian."""
+    try:
+        settings_cfg = load_settings(settings)
+        _load_env(env_file)
+        results = sync_client_configs(
+            settings_cfg,
+            router_api_key=None if dry_run else os.environ.get("ROUTER_API_KEY"),
+            hermes_dir=hermes_dir,
+            opencode_path=opencode_path,
+            obsidian_path=obsidian_path,
+            only=set(client) if client else None,
+            dry_run=dry_run,
+        )
+    except (FileNotFoundError, RuntimeError, ValueError, OSError) as exc:
+        typer.echo(f"[hao] ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if not results:
+        typer.echo("[hao] No enabled clients to sync.")
+        return
+
+    for item in results:
+        typer.echo(f"[hao] [{item.status}] {item.client}: {item.path}")
+        if dry_run:
+            typer.echo(item.preview.rstrip("\n"))
 
 
 def main() -> None:
