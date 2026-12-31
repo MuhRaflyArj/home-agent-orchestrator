@@ -102,6 +102,9 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
     ./scripts/checks/comfyui.sh --live --router-url http://127.0.0.1:4000
     ```
     MCP tools added on `hao mcp`: `list_comfyui_workflows`, `run_comfyui_workflow`.
+13. Telemetry & Layer 1 contract (see `docs/telemetry-contract.md`):
+    - Loopback Model Router exposes Bearer-authenticated `GET http://127.0.0.1:4000/metrics` (`text/plain; version=0.0.4`).
+    - Set `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, and `LANGFUSE_SECRET_KEY` in `.env` to enable optional router tracing (`LANGFUSE_LOG_CONTENT=false` by default).
 
 ## Verification Gate
 

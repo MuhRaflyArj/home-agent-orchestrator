@@ -7,6 +7,7 @@ import json
 import math
 import os
 import posixpath
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,10 +15,11 @@ from typing import Any
 
 import httpx
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 
 from orchestrator.config.models import ProfileConfig, SettingsConfig
 from router.client import ProxyResponse, RouterClient
+from router.telemetry import LangfuseEmitter, RouterMetrics, extract_token_usage
 
 SD_UI_PATH = Path(__file__).with_name("sd_ui.html")
 _LORA_EXTENSIONS = frozenset({".safetensors", ".gguf", ".ckpt", ".pt"})
@@ -176,6 +178,9 @@ def create_app(
         for name, cfg in settings.endpoints.items()
     }
 
+    metrics = RouterMetrics()
+    langfuse = LangfuseEmitter.from_env(client)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         try:
@@ -207,6 +212,42 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Unknown profile: {profile_name!r}")
         return profile, clients[profile.endpoint]
 
+    async def observe(
+        *,
+        endpoint: str,
+        profile: str,
+        route: str,
+        model: str,
+        status_code: int,
+        started: float,
+        content: bytes = b"",
+        upstream_error: bool = False,
+        error: str | None = None,
+        request_payload: dict[str, Any] | None = None,
+    ) -> None:
+        duration = time.monotonic() - started
+        usage = extract_token_usage(content) if content and status_code < 400 else None
+        metrics.record(
+            endpoint=endpoint,
+            profile=profile,
+            route=route,
+            status_code=status_code,
+            duration_sec=duration,
+            usage=usage,
+            upstream_error=upstream_error,
+        )
+        await langfuse.emit_generation(
+            endpoint=endpoint,
+            profile=profile,
+            route=route,
+            model=model,
+            status_code=status_code,
+            duration_sec=duration,
+            usage=usage,
+            error=error,
+            request_payload=request_payload,
+        )
+
     async def forward_json(
         request: Request,
         path: str,
@@ -223,17 +264,48 @@ def create_app(
         profile_name = str(payload.get("model") or default_profile)
         profile, upstream = resolve(profile_name)
         model = profile.model or profile_name
+        started = time.monotonic()
         try:
             if allow_stream and payload.get("stream"):
                 stream = await upstream.stream_json(path, payload, model=model)
+                await observe(
+                    endpoint=profile.endpoint,
+                    profile=profile_name,
+                    route=path,
+                    model=model,
+                    status_code=stream.status_code,
+                    started=started,
+                    request_payload=payload,
+                )
                 return StreamingResponse(
                     stream.chunks,
                     status_code=stream.status_code,
                     media_type=stream.media_type,
                 )
             resp = await upstream.post_json(path, payload, model=model)
+            await observe(
+                endpoint=profile.endpoint,
+                profile=profile_name,
+                route=path,
+                model=model,
+                status_code=resp.status_code,
+                started=started,
+                content=resp.content,
+                request_payload=payload,
+            )
             return _to_response(resp)
         except httpx.HTTPError as exc:
+            await observe(
+                endpoint=profile.endpoint,
+                profile=profile_name,
+                route=path,
+                model=model,
+                status_code=502,
+                started=started,
+                upstream_error=True,
+                error=str(exc),
+                request_payload=payload,
+            )
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.get("/healthz")
@@ -243,6 +315,13 @@ def create_app(
             "endpoints": sorted(settings.endpoints.keys()),
             "profiles": sorted(settings.profiles.keys()),
         }
+
+    @app.get("/metrics", dependencies=[Depends(require_auth)])
+    async def prometheus_metrics() -> PlainTextResponse:
+        return PlainTextResponse(
+            metrics.render_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
 
     @app.get("/v1/models", dependencies=[Depends(require_auth)])
     async def list_models() -> dict[str, Any]:
@@ -288,21 +367,42 @@ def create_app(
         form_data = {k: str(v) for k, v in form.items() if k != "file"}
         profile_name = form_data.get("model") or "stt"
         profile, upstream = resolve(profile_name)
+        model = profile.model or profile_name
         file_bytes = await file.read()
         file_field = (
             file.filename or "audio.wav",
             file_bytes,
             file.content_type or "application/octet-stream",
         )
+        started = time.monotonic()
         try:
             resp = await upstream.post_multipart(
                 "/v1/audio/transcriptions",
                 form_data,
                 file_field,
-                model=profile.model or profile_name,
+                model=model,
+            )
+            await observe(
+                endpoint=profile.endpoint,
+                profile=profile_name,
+                route="/v1/audio/transcriptions",
+                model=model,
+                status_code=resp.status_code,
+                started=started,
+                content=resp.content,
             )
             return _to_response(resp)
         except httpx.HTTPError as exc:
+            await observe(
+                endpoint=profile.endpoint,
+                profile=profile_name,
+                route="/v1/audio/transcriptions",
+                model=model,
+                status_code=502,
+                started=started,
+                upstream_error=True,
+                error=str(exc),
+            )
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     def resolve_image_profile(profile_name: str) -> tuple[ProfileConfig, RouterClient]:
@@ -327,18 +427,39 @@ def create_app(
             raise HTTPException(status_code=400, detail="model must be a string")
         profile_name = raw_model or "image"
         profile, upstream = resolve_image_profile(profile_name)
+        model = profile.model or profile_name
+        route = f"/v1/images/{endpoint}"
         forward = _prepare_image_payload(
             payload,
             is_img2img=is_img2img,
             lora_dir=profile.lora_dir,
         )
+        started = time.monotonic()
         try:
             resp = await upstream.post_root_json(
                 f"/upstream/{profile.model}/sdapi/v1/{endpoint}",
                 forward,
             )
+            await observe(
+                endpoint=profile.endpoint,
+                profile=profile_name,
+                route=route,
+                model=model,
+                status_code=resp.status_code,
+                started=started,
+            )
             return _to_response(resp)
         except httpx.HTTPError as exc:
+            await observe(
+                endpoint=profile.endpoint,
+                profile=profile_name,
+                route=route,
+                model=model,
+                status_code=502,
+                started=started,
+                upstream_error=True,
+                error=str(exc),
+            )
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.get("/sd", response_class=HTMLResponse)
@@ -409,6 +530,7 @@ def create_app(
         if normalized != prefix and not normalized.startswith(f"{prefix}/"):
             raise HTTPException(status_code=400, detail="Invalid ComfyUI path")
         body = await request.body()
+        started = time.monotonic()
         try:
             resp = await upstream.passthrough(
                 request.method,
@@ -417,8 +539,26 @@ def create_app(
                 request.headers,
                 body,
             )
+            await observe(
+                endpoint=profile.endpoint,
+                profile="comfyui",
+                route="/upstream/comfyui",
+                model="comfyui",
+                status_code=resp.status_code,
+                started=started,
+            )
             return _to_response(resp)
         except httpx.HTTPError as exc:
+            await observe(
+                endpoint=profile.endpoint,
+                profile="comfyui",
+                route="/upstream/comfyui",
+                model="comfyui",
+                status_code=502,
+                started=started,
+                upstream_error=True,
+                error=str(exc),
+            )
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return app
