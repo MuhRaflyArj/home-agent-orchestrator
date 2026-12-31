@@ -186,12 +186,12 @@
       </div>
 
       <div class="grid2">
-        <div><label for="widthInput">Width</label><input id="widthInput" type="number" value="1024" min="64" max="4096" step="64"></div>
-        <div><label for="heightInput">Height</label><input id="heightInput" type="number" value="1024" min="64" max="4096" step="64"></div>
-        <div><label for="stepsInput">Steps</label><input id="stepsInput" type="number" value="20" min="1" max="200"></div>
-        <div><label for="cfgInput">CFG Scale</label><input id="cfgInput" type="number" value="4.0" min="0" max="50" step="0.5"></div>
+        <div><label for="widthInput">Width</label><input id="widthInput" type="number" value="1024" min="64" step="64"></div>
+        <div><label for="heightInput">Height</label><input id="heightInput" type="number" value="1024" min="64" step="64"></div>
+        <div><label for="stepsInput">Steps</label><input id="stepsInput" type="number" value="20" min="1"></div>
+        <div><label for="cfgInput">CFG Scale</label><input id="cfgInput" type="number" value="4.0" min="0" step="0.5"></div>
         <div><label for="seedInput">Seed (-1 random)</label><input id="seedInput" type="number" value="-1"></div>
-        <div><label for="batchInput">Batch Size</label><input id="batchInput" type="number" value="1" min="1" max="16"></div>
+        <div><label for="batchInput">Batch Size</label><input id="batchInput" type="number" value="1" min="1"></div>
       </div>
 
       <label>LoRAs (deferred — sent only on Generate)</label>
@@ -241,10 +241,6 @@
       const gallery = document.getElementById("gallery");
       const infoBox = document.getElementById("infoBox");
 
-      const ALLOWED_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
-      const DATA_IMG_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$/;
-      const RAW_B64_RE = /^[A-Za-z0-9+/=\s]+$/;
-
       let mode = "txt2img";
       let initDataUrl = "";
       let maskDataUrl = "";
@@ -262,9 +258,10 @@
 
       function normalizeImageData(raw) {
         if (typeof raw !== "string" || !raw.trim()) return null;
-        if (DATA_IMG_RE.test(raw)) return raw;
-        if (RAW_B64_RE.test(raw)) return "data:image/png;base64," + raw;
-        return null;
+        if (raw.startsWith("data:")) {
+          return raw.startsWith("data:image/") && !raw.startsWith("data:image/svg") ? raw : null;
+        }
+        return "data:image/png;base64," + raw;
       }
 
       function setMode(next) {
@@ -381,8 +378,8 @@
       }
 
       function readFileAsDataUrl(file) {
-        if (!ALLOWED_MIMES.has(file.type)) {
-          return Promise.reject(new Error("Only PNG, JPEG, and WebP images are supported."));
+        if ((file.type && !file.type.startsWith("image/")) || file.type === "image/svg+xml") {
+          return Promise.reject(new Error("Only non-SVG image files are supported."));
         }
         return new Promise((resolve, reject) => {
           const reader = new FileReader();
@@ -452,7 +449,6 @@
 
             const dl = document.createElement("a");
             dl.href = src;
-            dl.rel = "noopener noreferrer";
             dl.download = "sd-" + (idx + 1) + ".png";
             dl.textContent = "Download";
 

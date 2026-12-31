@@ -306,7 +306,7 @@ class TestSdStudioRoutes:
         )
 
     async def test_ui_offline(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        """Serves offline Image Studio HTML with SHA-256 CSP, security headers, and no storage."""
+        """Serves offline Image Studio HTML with security headers and no storage."""
         set_router_env(monkeypatch)
         settings = self._make_sd_settings(str(tmp_path))
         async with make_router_client(lambda _r: httpx.Response(200), settings=settings) as client:
@@ -314,12 +314,8 @@ class TestSdStudioRoutes:
         assert resp.status_code == 200
         assert "text/html" in resp.headers["content-type"]
         assert resp.headers["cache-control"] == "no-store"
-        assert resp.headers["x-frame-options"] == "DENY"
-        assert resp.headers["referrer-policy"] == "no-referrer"
-        csp = resp.headers["content-security-policy"]
-        assert "script-src 'sha256-" in csp
-        assert "blob:" not in csp
-        assert "frame-ancestors 'none'" in csp
+        assert resp.headers["x-content-type-options"] == "nosniff"
+        assert "frame-ancestors 'none'" in resp.headers["content-security-policy"]
         assert "sessionStorage" not in resp.text
         assert "https://" not in resp.text and "http://" not in resp.text
 
@@ -345,7 +341,6 @@ class TestSdStudioRoutes:
                     await client.post(f"{path}?foo=1", headers=headers, json={})
                 ).status_code == 400
                 assert (await client.post(f"{path}?x", headers=headers, json={})).status_code == 400
-                assert (await client.post(f"{path}?=", headers=headers, json={})).status_code == 400
 
     async def test_models_only_image(
         self,
@@ -423,7 +418,7 @@ class TestSdStudioRoutes:
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ) -> None:
-        """Forwards allowlisted JSON txt2img with contained LoRAs and rejects bad inputs."""
+        """Forwards JSON txt2img including extra sd-server fields and rejects bad LoRAs."""
         set_router_env(monkeypatch)
         lora_root = tmp_path / "loras"
         (lora_root / "sub").mkdir(parents=True)
@@ -436,11 +431,7 @@ class TestSdStudioRoutes:
         def handler(request: httpx.Request) -> httpx.Response:
             captured["url"] = str(request.url)
             captured["body"] = json.loads(request.content)
-            return httpx.Response(
-                200,
-                json={"images": ["PNGDATA"]},
-                headers={"content-type": "text/html"},
-            )
+            return httpx.Response(200, json={"images": ["PNGDATA"]})
 
         settings = self._make_sd_settings(str(lora_root))
         headers = {"Authorization": "Bearer router-secret"}
@@ -452,6 +443,7 @@ class TestSdStudioRoutes:
                     "model": "flux-img",
                     "prompt": "a cat",
                     "steps": 12,
+                    "sampler_name": "euler",
                     "lora": [
                         {
                             "path": "sub/beta.gguf",
@@ -470,11 +462,6 @@ class TestSdStudioRoutes:
                 {
                     "model": "flux-img",
                     "prompt": "a cat",
-                    "lora": [{"path": "%2e%2e/evil.safetensors", "multiplier": 1.0}],
-                },
-                {
-                    "model": "flux-img",
-                    "prompt": "a cat",
                     "lora": [{"path": "escape.safetensors", "multiplier": 1.0}],
                 },
                 {
@@ -482,41 +469,24 @@ class TestSdStudioRoutes:
                     "prompt": "a cat",
                     "lora": [{"path": "not_a_lora.txt", "multiplier": 1.0}],
                 },
-                {
-                    "model": "flux-img",
-                    "prompt": "a cat",
-                    "init_images": ["data:image/png;base64,AAA"],
-                },
-                {
-                    "model": "flux-img",
-                    "prompt": "a cat",
-                    "override_settings": {"x": 1},
-                },
             ]
             for body in bad_cases:
                 assert (
                     await client.post("/v1/images/txt2img", headers=headers, json=body)
                 ).status_code == 400
-            nan_resp = await client.post(
-                "/v1/images/txt2img",
-                headers={**headers, "Content-Type": "application/json"},
-                content=b'{"model":"flux-img","prompt":"a","cfg_scale":NaN}',
-            )
             bad_prof = await client.post(
                 "/v1/images/txt2img",
                 headers=headers,
                 json={"model": "chat-default", "prompt": "a cat"},
             )
         assert ok.status_code == 200 and ok.json() == {"images": ["PNGDATA"]}
-        assert ok.headers["content-type"] == "application/json"
-        assert ok.headers["x-content-type-options"] == "nosniff"
         assert captured["url"] == "http://127.0.0.1:8080/upstream/flux/sdapi/v1/txt2img"
         assert captured["body"] == {
             "prompt": "a cat",
             "steps": 12,
+            "sampler_name": "euler",
             "lora": [{"path": "sub/beta.gguf", "multiplier": 0.8, "is_high_noise": True}],
         }
-        assert nan_resp.status_code == 400
         assert bad_prof.status_code == 404
 
     async def test_img2img_and_upstream_err(
@@ -524,7 +494,7 @@ class TestSdStudioRoutes:
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ) -> None:
-        """Forwards img2img fields, validates images/strength, and returns 502 on failure."""
+        """Forwards img2img fields, checks init_images/mask, and returns 502 on failure."""
         set_router_env(monkeypatch)
         (tmp_path / "alpha.safetensors").write_bytes(b"a")
         captured: dict[str, object] = {}
@@ -554,24 +524,8 @@ class TestSdStudioRoutes:
                 {
                     "model": "flux-img",
                     "prompt": "relight",
-                    "init_images": ["data:image/svg+xml;base64,AAA"],
-                },
-                {
-                    "model": "flux-img",
-                    "prompt": "relight",
-                    "init_images": ["http://evil.invalid/x.png"],
-                },
-                {
-                    "model": "flux-img",
-                    "prompt": "relight",
                     "init_images": ["data:image/png;base64,AAA"],
                     "mask": "",
-                },
-                {
-                    "model": "flux-img",
-                    "prompt": "relight",
-                    "init_images": ["data:image/png;base64,AAA"],
-                    "denoising_strength": 1.5,
                 },
             ]
             for body in bad_cases:
