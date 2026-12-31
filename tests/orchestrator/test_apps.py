@@ -21,8 +21,10 @@ from orchestrator.apps import (
     build_compose_command,
     check_compose_loopback_bindings,
     main,
+    requires_router_credentials,
     resolve_profiles,
     validate_router_docker_url,
+    validate_router_requirements,
 )
 from orchestrator.config import SettingsConfig
 
@@ -121,6 +123,23 @@ class TestAppsHelpers:
             "up",
             "-d",
         ]
+
+    def test_router_credentials_per_profile(self) -> None:
+        """Only open-webui, firecrawl, khoj, and paperclip require router credentials."""
+        assert requires_router_credentials(["ntfy"]) is False
+        assert requires_router_credentials(["qdrant", "searxng"]) is False
+        assert requires_router_credentials(["ntfy", "open-webui"]) is True
+        assert requires_router_credentials(["firecrawl"]) is True
+        assert validate_router_requirements({}, ["ntfy"]) is None
+        with pytest.raises(RuntimeError, match="ROUTER_API_KEY"):
+            validate_router_requirements({}, ["khoj"])
+        assert (
+            validate_router_requirements(
+                {"ROUTER_API_KEY": "tok", "ROUTER_DOCKER_URL": "https://rig.example.ts.net/"},
+                ["paperclip"],
+            )
+            == "https://rig.example.ts.net"
+        )
 
     def test_probe_health(self) -> None:
         """Probes loopback health URLs and fails on bad HTTP status."""
@@ -319,6 +338,74 @@ class TestAppsCli:
         )
         assert code == 1
         assert "SEARXNG_SECRET" in capsys.readouterr().out
+
+    def test_install_non_router_without_router_env(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Starts ntfy alone without ROUTER_API_KEY or ROUTER_DOCKER_URL."""
+        _make_fake_apps(tmp_path, monkeypatch, "ntfy")
+        monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/docker")
+        monkeypatch.delenv("ROUTER_API_KEY", raising=False)
+        monkeypatch.delenv("ROUTER_DOCKER_URL", raising=False)
+
+        def fake_run(
+            cmd: list[str], *, env: dict[str, str] | None = None, **_kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            assert env is None or "ROUTER_DOCKER_URL" not in env
+            if cmd[-1] == "config":
+                return subprocess.CompletedProcess(cmd, 0, stdout="services: {}\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        code = main(
+            [
+                "install",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(tmp_path / "missing.env"),
+                "--profile",
+                "ntfy",
+            ]
+        )
+        assert code == 0, capsys.readouterr().out
+
+    def test_install_searxng_secret_only_without_router(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Requires only SEARXNG_SECRET for searxng, not router credentials."""
+        _make_fake_apps(tmp_path, monkeypatch, "searxng")
+        monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/docker")
+        monkeypatch.delenv("ROUTER_API_KEY", raising=False)
+        monkeypatch.delenv("ROUTER_DOCKER_URL", raising=False)
+        monkeypatch.setenv("SEARXNG_SECRET", "searxng-secret")
+        monkeypatch.setattr(
+            "orchestrator.apps._run_compose_config",
+            lambda *_a, **_k: "services: {}\n",
+        )
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda cmd, **_k: subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""),
+        )
+        code = main(
+            [
+                "install",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(tmp_path / "missing.env"),
+                "--profile",
+                "searxng",
+            ]
+        )
+        assert code == 0, capsys.readouterr().out
 
     def test_install_blocks_bad_port(
         self,

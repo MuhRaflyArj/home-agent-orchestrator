@@ -48,6 +48,27 @@ APP_HEALTH_URLS: dict[str, str] = {
     "observability": "http://127.0.0.1:3030/api/health",
 }
 
+# Profiles whose Compose files reference ROUTER_API_KEY / ROUTER_DOCKER_URL.
+# All other profiles (ntfy, qdrant, searxng, dify, penpot, observability)
+# start without router credentials.
+ROUTER_PROFILES: frozenset[str] = frozenset({"open-webui", "firecrawl", "khoj", "paperclip"})
+
+
+def requires_router_credentials(profiles: list[str]) -> bool:
+    """Return True only when a selected profile uses the Docker router ingress."""
+    return any(profile in ROUTER_PROFILES for profile in profiles)
+
+
+def validate_router_requirements(env_map: dict[str, str], profiles: list[str]) -> str | None:
+    """Check router secrets for selected profiles; return cleaned URL or None."""
+    if not requires_router_credentials(profiles):
+        return None
+    api_key = env_map.get("ROUTER_API_KEY", "").strip()
+    if not api_key or api_key == _PLACEHOLDER_TOKEN:
+        raise RuntimeError("Missing required secret environment variable: ROUTER_API_KEY")
+    return validate_router_docker_url(env_map.get("ROUTER_DOCKER_URL", ""))
+
+
 REQUIRED_PROFILE_SECRETS: dict[str, tuple[str, ...]] = {
     "open-webui": ("OPEN_WEBUI_SECRET_KEY",),
     "searxng": ("SEARXNG_SECRET",),
@@ -277,10 +298,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
     run_env: dict[str, str] | None = None
     if not args.down:
         env_map = _load_env_mapping(env_file)
-        api_key = env_map.get("ROUTER_API_KEY", "").strip()
-        if not api_key or api_key == _PLACEHOLDER_TOKEN:
-            raise RuntimeError("Missing required secret environment variable: ROUTER_API_KEY")
-        cleaned_url = validate_router_docker_url(env_map.get("ROUTER_DOCKER_URL", ""))
+        cleaned_url = validate_router_requirements(env_map, profiles)
         for profile in profiles:
             for var_name in REQUIRED_PROFILE_SECRETS.get(profile, ()):
                 val = env_map.get(var_name, "").strip()
@@ -288,7 +306,8 @@ def _cmd_install(args: argparse.Namespace) -> int:
                     raise RuntimeError(
                         f"Missing or placeholder secret for profile {profile!r}: {var_name}"
                     )
-        run_env = {**os.environ, "ROUTER_DOCKER_URL": cleaned_url}
+        if cleaned_url is not None:
+            run_env = {**os.environ, "ROUTER_DOCKER_URL": cleaned_url}
 
     if not shutil.which("docker"):
         raise RuntimeError("Required command not found: docker")
