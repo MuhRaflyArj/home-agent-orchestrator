@@ -17,6 +17,7 @@ import httpx
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 
+from orchestrator.config.loader import is_placeholder_secret
 from orchestrator.config.models import ProfileConfig, SettingsConfig
 from router.client import ProxyResponse, RouterClient
 from router.telemetry import LangfuseEmitter, RouterMetrics, extract_token_usage
@@ -172,10 +173,11 @@ def create_app(
     clients = {
         name: RouterClient(
             cfg,
-            os.environ.get(cfg.api_key_env) if cfg.api_key_env else None,
+            None if is_placeholder_secret(raw) else raw,
             client,
         )
         for name, cfg in settings.endpoints.items()
+        for raw in (os.environ.get(cfg.api_key_env, "").strip() if cfg.api_key_env else "",)
     }
 
     metrics = RouterMetrics()
@@ -197,7 +199,7 @@ def create_app(
 
     def require_auth(request: Request) -> None:
         expected = os.environ.get("ROUTER_API_KEY", "").strip()
-        if not expected:
+        if is_placeholder_secret(expected):
             raise HTTPException(status_code=503, detail="ROUTER_API_KEY is not configured")
         auth_header = request.headers.get("authorization", "")
         scheme, sep, token = auth_header.partition(" ")

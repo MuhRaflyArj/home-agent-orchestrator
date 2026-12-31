@@ -11,7 +11,12 @@ from typing import Any, Literal
 
 import yaml
 
-from orchestrator.config import ProfileConfig, SettingsConfig, parse_loopback_listen
+from orchestrator.config import (
+    ProfileConfig,
+    SettingsConfig,
+    is_placeholder_secret,
+    parse_loopback_listen,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SUPPORTED_CLIENTS: tuple[str, ...] = ("hermes", "opencode", "obsidian")
@@ -20,7 +25,6 @@ _MANAGED_MCP_KEYS = ("home-agent-orchestrator", "firecrawl", "penpot")
 _DEFAULT_FIRECRAWL_URL = "http://127.0.0.1:3002"
 _DEFAULT_PENPOT_MCP_URL = "http://127.0.0.1:4401/mcp"
 _DEFAULT_OBSIDIAN_REST_URL = "http://127.0.0.1:27123"
-_PLACEHOLDER_TOKEN = "<token_here>"
 _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
 
 SyncStatus = Literal["written", "unchanged", "dry-run"]
@@ -369,9 +373,10 @@ def sync_client_configs(
                 env_status: SyncStatus = "dry-run"
             else:
                 key = (router_api_key or "").strip()
-                if not key or key == _PLACEHOLDER_TOKEN:
+                if is_placeholder_secret(key):
                     raise RuntimeError(
-                        "Missing required secret environment variable: ROUTER_API_KEY"
+                        "Missing or placeholder required secret environment variable: "
+                        "ROUTER_API_KEY"
                     )
                 existing_env = env_path.read_text(encoding="utf-8") if env_path.is_file() else ""
                 rendered_env = build_hermes_env(

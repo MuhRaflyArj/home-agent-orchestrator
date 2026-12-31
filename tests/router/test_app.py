@@ -44,6 +44,14 @@ class TestRouterAuth:
             resp = await client.get("/v1/models", headers={"Authorization": "Bearer anything"})
         assert resp.status_code == 503
 
+    @pytest.mark.parametrize("bad_key", ["<token_here>", "<>"])
+    async def test_placeholder_key(self, monkeypatch: pytest.MonkeyPatch, bad_key: str) -> None:
+        """Returns 503 when ROUTER_API_KEY is left as an example placeholder."""
+        set_router_env(monkeypatch, router_key=bad_key)
+        async with make_router_client(lambda _r: httpx.Response(200, json={})) as client:
+            resp = await client.get("/v1/models", headers={"Authorization": f"Bearer {bad_key}"})
+        assert resp.status_code == 503
+
     async def test_non_ascii_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Rejects non-ASCII Bearer tokens with 401 instead of raising TypeError."""
         set_router_env(monkeypatch)

@@ -16,7 +16,7 @@ import httpx
 from dotenv import dotenv_values
 
 from orchestrator import apps, checks_providers, comfyui
-from orchestrator.config import load_settings, parse_loopback_listen
+from orchestrator.config import is_placeholder_secret, load_settings, parse_loopback_listen
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 Status = Literal["PASS", "SKIP", "FAIL"]
@@ -65,8 +65,10 @@ def _check_remotion_live(
 ) -> str:
     base_url = _validate_loopback_url(remotion_url)
     api_key = _read_router_api_key(env_file)
-    if not api_key:
-        raise RuntimeError("Missing required secret environment variable: ROUTER_API_KEY")
+    if is_placeholder_secret(api_key):
+        raise RuntimeError(
+            "Missing or placeholder required secret environment variable: ROUTER_API_KEY"
+        )
     owns_client = client is None
     http = client if client is not None else httpx.Client(timeout=10.0)
     try:

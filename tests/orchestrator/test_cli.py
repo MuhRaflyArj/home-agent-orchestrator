@@ -39,8 +39,70 @@ class TestConfigCheckCli:
         )
         assert result.exit_code == 0, result.output
         assert "secret-value" not in result.output
-        assert "missing secrets" in result.output
+        assert "missing or placeholder secrets" in result.output
         assert "PRIMARY_API_KEY" in result.output
+        assert "OPENROUTER_API_KEY" not in result.output
+
+    def test_local_setup_without_cloud_key(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Config check passes with router and primary keys and no openrouter key."""
+        for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "ROUTER_API_KEY=router-real\nPRIMARY_API_KEY=primary-real\n"
+            "OPENROUTER_API_KEY=<token_here>\n",
+            encoding="utf-8",
+        )
+
+        result = cli_runner.invoke(
+            app,
+            [
+                "config",
+                "check",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(env_file),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "router-real" not in result.output
+        assert "primary-real" not in result.output
+
+    def test_placeholder_rejected(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Config check fails on a placeholder router key without printing values."""
+        for key in ("ROUTER_API_KEY", "PRIMARY_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "ROUTER_API_KEY=<token_here>\nPRIMARY_API_KEY=primary-real\n", encoding="utf-8"
+        )
+
+        result = cli_runner.invoke(
+            app,
+            [
+                "config",
+                "check",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(env_file),
+            ],
+        )
+        assert result.exit_code == 1
+        assert "Placeholder" in result.output
+        assert "ROUTER_API_KEY" in result.output
+        assert "primary-real" not in result.output
 
     def test_invalid_yaml(self, cli_runner: CliRunner, tmp_path: Path) -> None:
         """Exits with code 1 and clean error on malformed settings.yaml."""
@@ -85,6 +147,71 @@ class TestRouterCli:
         )
         assert result.exit_code == 1
         assert "ROUTER_API_KEY" in result.output
+
+    @pytest.mark.parametrize("bad_key", ["<token_here>", "<>", "   \t  "])
+    def test_placeholder_or_whitespace_key(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        bad_key: str,
+    ) -> None:
+        """Refuses to start router when ROUTER_API_KEY is a placeholder or whitespace."""
+        monkeypatch.delenv("ROUTER_API_KEY", raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text(f"ROUTER_API_KEY={bad_key}\n", encoding="utf-8")
+        result = cli_runner.invoke(
+            app,
+            [
+                "router",
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(env_file),
+            ],
+        )
+        assert result.exit_code == 1
+        assert "ROUTER_API_KEY" in result.output
+
+    def test_run_and_mcp_reject_placeholder_key(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Rejects placeholder ROUTER_API_KEY in hao run and hao mcp HTTP mode."""
+        monkeypatch.delenv("ROUTER_API_KEY", raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text("ROUTER_API_KEY=<token_here>\n", encoding="utf-8")
+        task_file = tmp_path / "task.yaml"
+        task_file.write_text("id: demo\ntitle: Demo\n", encoding="utf-8")
+
+        run_res = cli_runner.invoke(
+            app,
+            [
+                "run",
+                str(task_file),
+                "--settings",
+                str(REPO_ROOT / "settings.example.yaml"),
+                "--env-file",
+                str(env_file),
+            ],
+        )
+        assert run_res.exit_code == 1
+        assert "ROUTER_API_KEY" in run_res.output
+
+        mcp_res = cli_runner.invoke(
+            app,
+            [
+                "mcp",
+                "--transport",
+                "http",
+                "--env-file",
+                str(env_file),
+            ],
+        )
+        assert mcp_res.exit_code == 1
+        assert "ROUTER_API_KEY" in mcp_res.output
 
     def test_settings_port(
         self,

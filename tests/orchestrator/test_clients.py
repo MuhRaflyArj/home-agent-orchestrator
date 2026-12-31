@@ -229,7 +229,7 @@ class TestSyncClientConfigs:
     def test_missing_or_placeholder_key(self, tmp_path: Path) -> None:
         """Rejects missing or placeholder ROUTER_API_KEY when writing Hermes .env."""
         settings = _make_settings(clients={"hermes": True})
-        for bad_key in (None, "", "<token_here>"):
+        for bad_key in (None, "", "   ", "<>", "<token_here>"):
             with pytest.raises(RuntimeError, match="ROUTER_API_KEY"):
                 sync_client_configs(
                     settings,

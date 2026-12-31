@@ -16,7 +16,12 @@ import httpx
 import yaml
 from dotenv import dotenv_values
 
-from orchestrator.config import SettingsConfig, load_settings, parse_loopback_listen
+from orchestrator.config import (
+    SettingsConfig,
+    is_placeholder_secret,
+    load_settings,
+    parse_loopback_listen,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMFYUI_DIR = REPO_ROOT / "modules" / "comfyui"
@@ -214,7 +219,8 @@ class ComfyUIClient:
         timeout: float = 120.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
-        self.api_key = api_key.strip() if api_key else None
+        cleaned_key = api_key.strip() if api_key else ""
+        self.api_key = None if is_placeholder_secret(cleaned_key) else cleaned_key
         self._client = client
         self.timeout = timeout
 
@@ -375,8 +381,10 @@ def check_live(
                 env_map[key] = value
     env_map.update(os.environ)
     api_key = env_map.get("ROUTER_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("Missing required secret environment variable: ROUTER_API_KEY")
+    if is_placeholder_secret(api_key):
+        raise RuntimeError(
+            "Missing or placeholder required secret environment variable: ROUTER_API_KEY"
+        )
 
     owns_client = client is None
     http = client if client is not None else httpx.Client(timeout=30.0)
