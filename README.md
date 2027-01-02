@@ -110,7 +110,7 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
 
 Set `HAO_INFERENCE_TIMEOUT_SECONDS=5200` in the environment of the router and workers when using HIR's default fair queue. This allows 900 seconds to wait, 600 seconds to load and 3600 seconds to generate, with a margin. Increase the budget if you increase those settings. Restart the services after changes.
 
-The setting applies to HTTP read inactivity for inference requests across providers. It leaves connection deadlines, shell timeouts and workflow polling limits unchanged. Omit it to preserve the original client defaults.
+The setting applies to HTTP read inactivity for inference requests across providers. It leaves connection deadlines, shell timeouts and workflow polling limits unchanged. Omit it to preserve the original client defaults. Invalid, non-positive or non-finite values fail fast when an inference client is created.
 
 ## Verification Gate
 
