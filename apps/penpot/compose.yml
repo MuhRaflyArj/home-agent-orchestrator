@@ -81,6 +81,10 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    volumes:
+      # nginx serves /assets via x-accel-redirect from this path; without the
+      # shared volume, exported PNG/SVG downloads 404 with an HTML error page.
+      - penpot-assets:/opt/data/assets
     ports:
       - "127.0.0.1:9001:8080"
     environment:
