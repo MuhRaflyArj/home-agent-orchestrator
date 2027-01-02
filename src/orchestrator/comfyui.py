@@ -17,6 +17,7 @@ import yaml
 from dotenv import dotenv_values
 
 from orchestrator.config import SettingsConfig, load_settings, parse_loopback_listen
+from orchestrator.inference import inference_timeout
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMFYUI_DIR = REPO_ROOT / "modules" / "comfyui"
@@ -251,7 +252,11 @@ class ComfyUIClient:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         owns_client = self._client is None
-        http = self._client if self._client is not None else httpx.Client(timeout=self.timeout)
+        http = (
+            self._client
+            if self._client is not None
+            else httpx.Client(timeout=inference_timeout(self.timeout))
+        )
         try:
             resp = http.request(method, f"{self.base_url}{path}", headers=headers, **kwargs)
         finally:

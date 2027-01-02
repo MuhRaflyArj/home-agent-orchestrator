@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 import httpx
 
 from orchestrator.config import parse_loopback_listen
+from orchestrator.inference import inference_timeout
 from orchestrator.queue.models import TaskSpec
 
 
@@ -67,7 +68,11 @@ async def run_automated_review(
     base_url = _validate_loopback_url(router_url)
     headers = {"Authorization": f"Bearer {api_key}"}
     owns_client = http_client is None
-    client = http_client if http_client is not None else httpx.AsyncClient(timeout=120.0)
+    client = (
+        http_client
+        if http_client is not None
+        else httpx.AsyncClient(timeout=inference_timeout(120.0))
+    )
     evidence = (
         f"Task: {task.title}\n"
         f"Checks:\n{checks_summary}\n"

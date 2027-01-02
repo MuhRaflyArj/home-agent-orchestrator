@@ -18,6 +18,7 @@ from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, Up
 from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 
 from orchestrator.config.models import ProfileConfig, SettingsConfig
+from orchestrator.inference import inference_timeout
 from router.client import ProxyResponse, RouterClient
 from router.telemetry import LangfuseEmitter, RouterMetrics, extract_token_usage
 
@@ -168,7 +169,11 @@ def create_app(
 ) -> FastAPI:
     """Create the loopback Model Router FastAPI application."""
     owns_client = http_client is None
-    client = http_client if http_client is not None else httpx.AsyncClient(timeout=600.0)
+    client = (
+        http_client
+        if http_client is not None
+        else httpx.AsyncClient(timeout=inference_timeout(600.0))
+    )
     clients = {
         name: RouterClient(
             cfg,

@@ -106,6 +106,12 @@ Talks to any OpenAI-compatible inference backend through a single unified `setti
     - Loopback Model Router exposes Bearer-authenticated `GET http://127.0.0.1:4000/metrics` (`text/plain; version=0.0.4`).
     - Set `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, and `LANGFUSE_SECRET_KEY` in `.env` to enable optional router tracing (`LANGFUSE_LOG_CONTENT=false` by default).
 
+## Scheduled Home Inference Rig requests
+
+Set `HAO_INFERENCE_TIMEOUT_SECONDS=5200` in the environment of the router and workers when using HIR's default fair queue. This allows 900 seconds to wait, 600 seconds to load and 3600 seconds to generate, with a margin. Increase the budget if you increase those settings. Restart the services after changes.
+
+The setting applies to HTTP read inactivity for inference requests across providers. It leaves connection deadlines, shell timeouts and workflow polling limits unchanged. Omit it to preserve the original client defaults. Invalid, non-positive or non-finite values fail fast when an inference client is created.
+
 ## Verification Gate
 
 ```bash
