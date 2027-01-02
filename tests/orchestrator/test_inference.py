@@ -36,17 +36,13 @@ class TestInferenceTimeout:
         "value",
         ["abc", "true", "0", "-1", "nan", "inf", "-inf"],
     )
-    def test_invalid_value_fails_fast(
-        self, monkeypatch: pytest.MonkeyPatch, value: str
-    ) -> None:
+    def test_invalid_value_fails_fast(self, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
         """Rejects malformed or non-positive values with a clear error."""
         monkeypatch.setenv("HAO_INFERENCE_TIMEOUT_SECONDS", value)
         with pytest.raises(ValueError, match="HAO_INFERENCE_TIMEOUT_SECONDS"):
             inference_timeout(600.0)
 
-    def test_router_startup_rejects_invalid_value(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_router_startup_rejects_invalid_value(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Surfaces invalid timeout configuration when the router app is created."""
         monkeypatch.setenv("HAO_INFERENCE_TIMEOUT_SECONDS", "nope")
         with pytest.raises(ValueError, match="HAO_INFERENCE_TIMEOUT_SECONDS"):

@@ -13,9 +13,7 @@ def inference_timeout(default: float) -> httpx.Timeout:
     try:
         seconds = float(raw)
     except ValueError:
-        raise ValueError(
-            "HAO_INFERENCE_TIMEOUT_SECONDS must be a positive finite number"
-        ) from None
+        raise ValueError("HAO_INFERENCE_TIMEOUT_SECONDS must be a positive finite number") from None
     if not math.isfinite(seconds) or seconds <= 0:
         raise ValueError("HAO_INFERENCE_TIMEOUT_SECONDS must be positive and finite")
     return httpx.Timeout(default, read=seconds)
